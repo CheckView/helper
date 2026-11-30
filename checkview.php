@@ -18,7 +18,7 @@
  * License URI:       http://www.gnu.org/licenses/gpl-2.0.txt
  * Requires PHP:      8.0
  * WC requires at least: 7.0
- * WC tested up to: 8.3
+ * WC tested up to: 11.3
  */
 
 // If this file is called directly, abort.
@@ -86,6 +86,22 @@ function checkview_invalidate_opcache( $reason = '' ) {
 		return;
 	}
 
+	$reason = $reason ? $reason : 'unspecified';
+	// Raw, as PHP compares it: WordPress slashes $_SERVER only after plugins_loaded, so
+	// unslashing here would change a Windows path at one call site and not the other.
+	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compared with an INI value, never stored or output.
+	$script = isset( $_SERVER['SCRIPT_FILENAME'] ) ? (string) $_SERVER['SCRIPT_FILENAME'] : '';
+	if ( 'cli' === PHP_SAPI && '' !== $script ) {
+		// Under the CLI, PHP compares the script's real path, not the path as invoked.
+		$real   = realpath( $script );
+		$script = false !== $real ? $real : $script;
+	}
+	if ( ! checkview_opcache_api_allowed( (string) ini_get( 'opcache.restrict_api' ), $script ) ) {
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Desired production debug logging.
+		error_log( sprintf( '[CheckView] OPcache not invalidated: the host restricts the OPcache API (opcache.restrict_api) for this request (reason: %s)', $reason ) );
+		return;
+	}
+
 	$dir   = plugin_dir_path( __FILE__ );
 	$files = new RecursiveIteratorIterator(
 		new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS )
@@ -100,7 +116,31 @@ function checkview_invalidate_opcache( $reason = '' ) {
 	}
 
 	// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Desired production debug logging.
-	error_log( sprintf( '[CheckView] OPcache invalidated %d PHP files in %s (reason: %s)', $count, $dir, $reason ? $reason : 'unspecified' ) );
+	error_log( sprintf( '[CheckView] OPcache invalidated %d PHP files in %s (reason: %s)', $count, $dir, $reason ) );
+}
+
+/**
+ * Whether this request may call the OPcache API.
+ *
+ * With opcache.restrict_api set, PHP allows the API only to requests whose
+ * script path starts with that value (a plain byte prefix, not a directory
+ * boundary), and answers every other call with a warning (one per file
+ * invalidated). This applies the same test first.
+ *
+ * @since 2.6.4
+ *
+ * @param string $restrict_api The opcache.restrict_api setting ('' when unset).
+ * @param string $script       The requested script's path as PHP sees it: the raw
+ *                             SCRIPT_FILENAME, or its real path under the CLI.
+ *
+ * @return bool
+ */
+function checkview_opcache_api_allowed( $restrict_api, $script ) {
+	if ( '' === $restrict_api ) {
+		return true;
+	}
+
+	return '' !== $script && 0 === strpos( $script, $restrict_api );
 }
 
 /**

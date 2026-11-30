@@ -40,6 +40,16 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		 * @var string
 		 */
 		protected $pending_test_id = '';
+
+		/**
+		 * Submitted values of piped select fields, by field name.
+		 *
+		 * @since 2.6.4
+		 *
+		 * @var array<string, string[]>
+		 */
+		protected $unpiped_values = array();
+
 		/**
 		 * Constructor.
 		 *
@@ -137,10 +147,9 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 				99
 			);
 
-			// Set Piped values back to original values for required select fields.
+			// Keep the submitted values of piped select fields (required and
+			// optional) for the CheckView entry; CF7's own data keeps the piped ones.
 			add_filter( 'wpcf7_posted_data_select*', array( $this, 'checkview_handled_cf7_piped_data' ), 99, 3 );
-
-			// Set Piped values back to original values for optional select fields.
 			add_filter( 'wpcf7_posted_data_select', array( $this, 'checkview_handled_cf7_piped_data' ), 99, 3 );
 
 			// disable_actions enumeration: when the flow's disable_actions flag
@@ -381,19 +390,7 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 					}
 
 					if ( ! in_array( $key, $not_allowed_tags, true ) && ! in_array( $key, $uploaded_files, true ) ) {
-						$tmp_d = $d;
-
-						if ( ! is_array( $d ) ) {
-							$bl    = array( '\"', "\'", '/', '\\', '"', "'" );
-							$wl    = array( '&quot;', '&#039;', '&#047;', '&#092;', '&quot;', '&#039;' );
-							$tmp_d = str_replace( $bl, $wl, $tmp_d );
-						}
-
-						if ( is_array( $d ) ) {
-							$tmp_d = maybe_serialize( $d );
-						}
-
-						$form_data[ $key ] = $tmp_d;
+						$form_data[ $key ] = $this->checkview_cf7_entry_meta_value( $key, $d );
 					}
 
 					if ( in_array( $key, $uploaded_files, true ) ) {
@@ -462,6 +459,9 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 
 				// Deferred to `wpcf7_submit` — see the registration comment.
 				$this->pending_test_id = $checkview_test_id;
+
+				// Used by this clone only.
+				$this->unpiped_values = array();
 			}
 		}
 
@@ -569,28 +569,78 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		}
 
 		/**
-		 * Assign original data instead of piped data to fields during CF7 submissions.
+		 * Records the submitted value of a piped select field for the CheckView entry.
+		 *
+		 * With a pipe such as "Sales|sales@example.com", CF7 replaces the
+		 * submitted "Sales" with "sales@example.com" in its posted data, and
+		 * everything that reads that data (mail tags in the recipient, subject,
+		 * body and headers, Mail (2), integrations) sees the piped value.
+		 * CheckView compares its entry with the option it selected, so the entry
+		 * needs "Sales". This keeps the submitted values for the entry only and
+		 * returns CF7's value unchanged, so the recipient resolves as it does
+		 * for a real submission before CheckView redirects the email to its
+		 * test inbox.
+		 *
+		 * Handles single and multiple selects. A drop-down left blank reaches
+		 * here as an empty array and is left alone.
 		 *
 		 * @since 2.0.22
+		 * @since 2.6.4 Returns the value unchanged and records the submitted values for the entry instead.
 		 *
-		 * @param array|mixed|string $value Piped value.
-		 * @param array|mixed|string $value_orig Original value.
-		 * @param mixed              $tag Tag.
+		 * @param array|mixed $value      Values after CF7 applied the pipes.
+		 * @param mixed       $value_orig Submitted value: a string, or an array for a multiple select.
+		 * @param mixed       $tag        Form tag.
 		 *
-		 * @return array|mixed|string
+		 * @return array|mixed The value CF7 passed, unchanged.
 		 */
-		public function checkview_handled_cf7_piped_data( $value, $value_orig, $tag ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Hook signature.
-			if ( ! is_array( $value ) || ! is_string( $value[0] ) || ! is_string( $value_orig ) ) {
+		public function checkview_handled_cf7_piped_data( $value, $value_orig, $tag ) {
+			if ( ! is_array( $value ) || empty( $value ) || ! is_object( $tag ) || empty( $tag->name ) ) {
 				return $value;
 			}
 
-			if ( $value[0] !== $value_orig ) {
-				Checkview_Admin_Logs::add( 'api-logs', 'Detected piped CF7 select field, restoring original value.' );
+			$submitted = is_array( $value_orig ) ? array_values( $value_orig ) : array( $value_orig );
+			$piped     = array_values( $value );
 
-				return $value_orig;
+			foreach ( $submitted as $item ) {
+				if ( ! is_string( $item ) ) {
+					return $value;
+				}
+			}
+
+			if ( $submitted !== $piped ) {
+				Checkview_Admin_Logs::add( 'api-logs', 'Detected piped CF7 select field, keeping its submitted value for the CheckView entry.' );
+
+				$this->unpiped_values[ $tag->name ] = $submitted;
 			}
 
 			return $value;
+		}
+
+		/**
+		 * Meta value to store in the CheckView entry for a CF7 field.
+		 *
+		 * A piped select stores the submitted values instead of the piped ones.
+		 * Arrays are serialized; strings have quotes and slashes encoded, as
+		 * the entry clone always did.
+		 *
+		 * @since 2.6.4
+		 *
+		 * @param string $key   Field name.
+		 * @param mixed  $value Value from CF7's posted data.
+		 *
+		 * @return string Serialized array, or the string with quotes and slashes entity-encoded.
+		 */
+		public function checkview_cf7_entry_meta_value( $key, $value ) {
+			$value = $this->unpiped_values[ $key ] ?? $value;
+
+			if ( is_array( $value ) ) {
+				return maybe_serialize( $value );
+			}
+
+			$bl = array( '\"', "\'", '/', '\\', '"', "'" );
+			$wl = array( '&quot;', '&#039;', '&#047;', '&#092;', '&quot;', '&#039;' );
+
+			return str_replace( $bl, $wl, $value );
 		}
 	}
 
