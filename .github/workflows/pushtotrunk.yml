@@ -1,23 +1,54 @@
 name: Plugin asset/readme update
 
+# Publishes readme.txt from main to WordPress.org without a release. The
+# whole file goes to SVN trunk and to the readme inside the current stable
+# tag, so first diff main's readme.txt against
+# https://plugins.svn.wordpress.org/checkview/trunk/readme.txt and expect only
+# the change you mean to publish. Run it by hand from main (Actions > Run
+# workflow); any other ref fails at the first step. Do not run it while
+# "Deploy to WordPress.org" is running: both commit to the same SVN repo.
+# Tick sync_assets to also mirror .wordpress-org onto the SVN assets
+# directory; files that exist only in SVN are deleted there.
 on:
-  push:
-    branches:
-      - trunk
+  workflow_dispatch:
+    inputs:
+      sync_assets:
+        description: 'Also mirror .wordpress-org onto the SVN assets directory (deletes files that exist only in SVN)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   trunk:
-    name: Push to trunk
+    name: Sync readme to WordPress.org
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      README_NAME: readme.txt
 
     steps:
-    - uses: actions/checkout@master
-    - name: Install SVN
-      run: sudo apt-get install subversion
-
-    - name: Build
+    # main only: the readme on development and quality can carry changelog
+    # entries for a version that is not released yet.
+    - name: Require main
+      if: github.ref != 'refs/heads/main'
       run: |
-          composer install --no-dev --prefer-dist --optimize-autoloader --no-scripts
+        echo "::error::Run this workflow from main, not ${GITHUB_REF_NAME}"
+        exit 1
+
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    # The action copies the whole readme to SVN trunk, Stable tag included, so
+    # a Stable tag that has no SVN tag yet must not be published.
+    - name: Check the stable tag exists on WordPress.org
+      run: |
+        tag=$(grep -m 1 -E '^Stable tag:' "$README_NAME" | tr -d '\r' | awk '{print $NF}')
+        test -n "$tag"
+        curl -fsSL --max-time 30 -o /dev/null "https://plugins.svn.wordpress.org/checkview/tags/$tag/$README_NAME"
+
     - name: WordPress.org plugin asset/readme updates
       uses: 10up/action-wordpress-plugin-asset-update@stable
       env:
@@ -25,4 +56,5 @@ jobs:
         SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
         SLUG: checkview
         IGNORE_OTHER_FILES: true
-        README_NAME: README.txt
+        # Assets are skipped unless sync_assets is ticked.
+        SKIP_ASSETS: ${{ !inputs.sync_assets }}
