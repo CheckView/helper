@@ -9,7 +9,11 @@
  * 2.6.3 the helper leaves such an email unaddressed and the email test failed.
  *
  * This checks that the filter:
- *  - returns CF7's piped value unchanged (so mail goes where it really would);
+ *  - returns CF7's piped value unchanged, so the recipient resolves as it does
+ *    for a real submission before CheckView redirects the email;
+ *  - stores the exact cv_entry_meta value (a serialized array for a select,
+ *    an entity-encoded string otherwise), for one and two piped fields, and
+ *    when another filter reordered or added values;
  *  - keeps the submitted values for the CheckView entry, for single and
  *    multiple selects;
  *  - records nothing for an unpiped select or a drop-down left blank, and

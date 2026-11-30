@@ -628,7 +628,7 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		 * @param string $key   Field name.
 		 * @param mixed  $value Value from CF7's posted data.
 		 *
-		 * @return mixed
+		 * @return string Serialized array, or the string with quotes and slashes entity-encoded.
 		 */
 		public function checkview_cf7_entry_meta_value( $key, $value ) {
 			$value = $this->unpiped_values[ $key ] ?? $value;
