@@ -150,11 +150,11 @@ check( 'a backslash path is compared raw, not unslashed', 2 === count( $invalida
 // resolved first. sys_get_temp_dir() can itself be a symlink (macOS).
 $real_dir = realpath( $GLOBALS['fixture_dir'] );
 $_SERVER['SCRIPT_FILENAME'] = $GLOBALS['fixture_dir'] . '/includes/../checkview.php';
-$ini = array( 'opcache.restrict_api' => $real_dir . '/' );
+$ini = array( 'opcache.restrict_api' => $real_dir . '/checkview.php' );
 $invalidated = array();
 $logged      = array();
 checkview_invalidate_opcache( 'cli real path' );
-check( 'CLI: the real path matches a restriction the raw path does not spell out', 2 === count( $invalidated ) );
+check( 'CLI: only the resolved path matches this restriction, and it is used', 2 === count( $invalidated ) );
 
 $ini = array( 'opcache.restrict_api' => $GLOBALS['fixture_dir'] . '/includes/' );
 $invalidated = array();

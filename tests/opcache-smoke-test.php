@@ -61,10 +61,11 @@ set_error_handler(
 		return true;
 	}
 );
-opcache_invalidate( __FILE__, true );
+$result = opcache_invalidate( __FILE__, true );
 restore_error_handler();
 
-$php_says  = $warned ? 'refused' : 'allowed';
+// A refused call warns and returns false: either one counts.
+$php_says  = ( $warned || false === $result ) ? 'refused' : 'allowed';
 $rule_says = $expected ? 'allowed' : 'refused';
 $label     = sprintf( 'restrict_api "%s", script "%s": expected %s, PHP %s, rule %s', $restrict, $script, $want, $php_says, $rule_says );
 if ( $want === $php_says && $want === $rule_says ) {
