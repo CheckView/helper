@@ -207,6 +207,11 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 == Changelog ==
 
+= 2.6.4 =
+* WP 7.2 compatibility: Bump "Tested up to" to 7.2.
+* WooCommerce: Declare compatibility with WooCommerce 11.3 (was 8.3), so WooCommerce no longer marks CheckView as untested with current versions.
+* Contact Form 7: A drop-down left empty no longer writes an "Undefined array key 0" PHP warning to the error log during a CheckView test.
+
 = 2.6.3 =
 * Connection: The plugin now also accepts CheckView's signed token from the request URL when the Authorization header is missing or holds other credentials. This fixes CheckView's requests on servers that drop the Authorization header, and prepares for testing sites behind an HTTP basic auth password prompt, which CheckView will support in a later update.
 * Application passwords: On a site that uses WordPress application passwords and sits behind an HTTP basic auth password prompt, requests made while connecting a site or during a CheckView test (for example a form submitted through the REST API) are no longer read as an application password login, so WordPress will not reject them. This takes effect once CheckView supports testing sites behind HTTP basic auth. Other requests are unaffected.
