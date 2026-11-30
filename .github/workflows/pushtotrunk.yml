@@ -1,30 +1,38 @@
 name: Plugin asset/readme update
 
-# Syncs readme.txt and the .wordpress-org assets to WordPress.org without a
-# release: trunk plus the readme in the current stable tag. Run it by hand from
-# main (Actions > Run workflow), or push to the trunk branch.
+# Syncs readme.txt to WordPress.org without a release: SVN trunk plus the
+# readme in the current stable tag. Run it by hand from main (Actions > Run
+# workflow). Untick skip_assets to also sync .wordpress-org to the SVN assets.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - trunk
+    inputs:
+      skip_assets:
+        description: 'Readme only (leave the SVN assets alone)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 jobs:
   trunk:
     name: Push to trunk
-    # main and trunk only: the readme on development and quality can carry
-    # changelog entries for a version that is not released yet.
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/trunk'
+    # main only: the readme on development and quality can carry changelog
+    # entries for a version that is not released yet.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@master
-    - name: Install SVN
-      run: sudo apt-get install subversion
+    - uses: actions/checkout@v4
 
-    - name: Build
+    # The action copies the whole readme to SVN trunk, Stable tag included, so
+    # a Stable tag that has no SVN tag yet must not be published.
+    - name: Check the stable tag exists on WordPress.org
       run: |
-          composer install --no-dev --prefer-dist --optimize-autoloader --no-scripts
+        tag=$(grep -m 1 -E '^Stable tag:' readme.txt | tr -d '\r' | awk '{print $NF}')
+        test -n "$tag"
+        curl -fsS -o /dev/null "https://plugins.svn.wordpress.org/checkview/tags/$tag/readme.txt"
+
     - name: WordPress.org plugin asset/readme updates
       uses: 10up/action-wordpress-plugin-asset-update@stable
       env:
@@ -33,3 +41,4 @@ jobs:
         SLUG: checkview
         IGNORE_OTHER_FILES: true
         README_NAME: readme.txt
+        SKIP_ASSETS: ${{ inputs.skip_assets }}
