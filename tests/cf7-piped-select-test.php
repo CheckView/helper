@@ -119,6 +119,9 @@ function is_email( $email ) {
 function maybe_unserialize( $v ) {
 	return $v;
 }
+function maybe_serialize( $v ) {
+	return is_array( $v ) || is_object( $v ) ? serialize( $v ) : $v;
+}
 function did_action( ...$a ) {
 	return false;
 }
@@ -159,36 +162,48 @@ function cv_t_check( $label, $ok ) {
 
 // What CF7 6.2.6 passes to wpcf7_posted_data_select (submission.php): the
 // submitted value, cast to an array ('' becomes []) and mapped through the pipes.
+// The last column is the cv_entry_meta value the entry clone stores.
 $cases = array(
-	// label, $value (piped), $value_orig (submitted), entry value expected.
-	array( 'single, piped', array( 'sales@example.com' ), 'Sales', array( 'Sales' ) ),
-	array( 'single, no pipe', array( 'Sales' ), 'Sales', array( 'Sales' ) ),
-	array( 'single, left blank', array(), '', array() ),
-	array( 'multiple, piped', array( 'sales@example.com', 'support@example.com' ), array( 'Sales', 'Support' ), array( 'Sales', 'Support' ) ),
-	array( 'multiple, one of two piped', array( 'sales@example.com', 'Other' ), array( 'Sales', 'Other' ), array( 'Sales', 'Other' ) ),
-	array( 'multiple, no pipe', array( 'A', 'B' ), array( 'A', 'B' ), array( 'A', 'B' ) ),
-	array( 'multiple, nothing chosen', array(), '', array() ),
+	// label, $value (piped), $value_orig (submitted), stored meta value.
+	array( 'single, piped', array( 'sales@example.com' ), 'Sales', 'a:1:{i:0;s:5:"Sales";}' ),
+	array( 'single, no pipe', array( 'Sales' ), 'Sales', 'a:1:{i:0;s:5:"Sales";}' ),
+	array( 'single, left blank', array(), '', 'a:0:{}' ),
+	array( 'single, piped, label with an apostrophe', array( 'mens@example.com' ), "Men's wear", 'a:1:{i:0;s:10:"Men\'s wear";}' ),
+	array( 'multiple, piped', array( 'sales@example.com', 'support@example.com' ), array( 'Sales', 'Support' ), 'a:2:{i:0;s:5:"Sales";i:1;s:7:"Support";}' ),
+	array( 'multiple, one of two piped', array( 'sales@example.com', 'Other' ), array( 'Sales', 'Other' ), 'a:2:{i:0;s:5:"Sales";i:1;s:5:"Other";}' ),
+	array( 'multiple, include_blank chosen with a piped one', array( '', 'sales@example.com' ), array( '', 'Sales' ), 'a:2:{i:0;s:0:"";i:1;s:5:"Sales";}' ),
+	array( 'multiple, no pipe', array( 'A', 'B' ), array( 'A', 'B' ), 'a:2:{i:0;s:1:"A";i:1;s:1:"B";}' ),
+	array( 'multiple, nothing chosen', array(), '', 'a:0:{}' ),
+	// A lower-priority filter changed CF7's array: the entry records what the browser posted.
+	array( 'another filter reordered the values', array( 'support@example.com', 'sales@example.com' ), array( 'Sales', 'Support' ), 'a:2:{i:0;s:5:"Sales";i:1;s:7:"Support";}' ),
+	array( 'another filter added a value', array( 'sales@example.com', 'extra@example.com' ), 'Sales', 'a:1:{i:0;s:5:"Sales";}' ),
 );
 
-foreach ( $cases as list( $label, $value, $value_orig, $entry ) ) {
+foreach ( $cases as list( $label, $value, $value_orig, $stored ) ) {
 	$cf7    = cv_t_new();
 	$result = $cf7->checkview_handled_cf7_piped_data( $value, $value_orig, cv_t_tag( 'dept' ) );
 	cv_t_check( "$label: CF7 keeps its own (piped) value", $result === $value );
-	cv_t_check( "$label: entry stores the submitted value", $cf7->checkview_cf7_entry_value( 'dept', $value ) === $entry );
-	cv_t_check( "$label: other fields are untouched", 'x' === $cf7->checkview_cf7_entry_value( 'your-name', 'x' ) );
+	cv_t_check( "$label: entry stores the submitted value", $cf7->checkview_cf7_entry_meta_value( 'dept', $result ) === $stored );
+	cv_t_check( "$label: other fields are untouched", "O&#039;Brien" === $cf7->checkview_cf7_entry_meta_value( 'your-name', "O'Brien" ) );
 }
+
+// Two piped fields in one submission keep their own values.
+$cf7 = cv_t_new();
+$cf7->checkview_handled_cf7_piped_data( array( 'sales@example.com' ), 'Sales', cv_t_tag( 'dept' ) );
+$cf7->checkview_handled_cf7_piped_data( array( 'eu@example.com' ), 'Europe', cv_t_tag( 'region' ) );
+cv_t_check( 'two piped fields: dept', 'a:1:{i:0;s:5:"Sales";}' === $cf7->checkview_cf7_entry_meta_value( 'dept', array( 'sales@example.com' ) ) );
+cv_t_check( 'two piped fields: region', 'a:1:{i:0;s:6:"Europe";}' === $cf7->checkview_cf7_entry_meta_value( 'region', array( 'eu@example.com' ) ) );
 
 // Anything CF7 would not send through this filter is left alone and recorded nowhere.
 $cf7 = cv_t_new();
 foreach ( array(
 	'non-array value'       => array( 'Sales', 'Sales' ),
-	'count mismatch'        => array( array( 'a@example.com' ), array( 'A', 'B' ) ),
 	'nested submitted'      => array( array( 'a@example.com' ), array( array( 'A' ) ) ),
 	'non-string submitted'  => array( array( 'a@example.com' ), null ),
 ) as $label => list( $value, $value_orig ) ) {
 	cv_t_check( "$label: returned unchanged", $cf7->checkview_handled_cf7_piped_data( $value, $value_orig, cv_t_tag( 'dept' ) ) === $value );
 }
-cv_t_check( 'odd shapes: nothing recorded', 'raw' === $cf7->checkview_cf7_entry_value( 'dept', 'raw' ) );
+cv_t_check( 'odd shapes: nothing recorded', 'raw' === $cf7->checkview_cf7_entry_meta_value( 'dept', 'raw' ) );
 cv_t_check( 'tag without a name: returned unchanged', array( 'a@example.com' ) === $cf7->checkview_handled_cf7_piped_data( array( 'a@example.com' ), 'A', cv_t_tag( '' ) ) );
 
 // The 2.6.3 failure: To is [dept] with "Sales|sales@example.com". CF7 builds

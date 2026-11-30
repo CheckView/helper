@@ -44,6 +44,8 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		/**
 		 * Submitted values of piped select fields, by field name.
 		 *
+		 * @since 2.6.4
+		 *
 		 * @var array<string, string[]>
 		 */
 		protected $unpiped_values = array();
@@ -388,20 +390,7 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 					}
 
 					if ( ! in_array( $key, $not_allowed_tags, true ) && ! in_array( $key, $uploaded_files, true ) ) {
-						$d     = $this->checkview_cf7_entry_value( $key, $d );
-						$tmp_d = $d;
-
-						if ( ! is_array( $d ) ) {
-							$bl    = array( '\"', "\'", '/', '\\', '"', "'" );
-							$wl    = array( '&quot;', '&#039;', '&#047;', '&#092;', '&quot;', '&#039;' );
-							$tmp_d = str_replace( $bl, $wl, $tmp_d );
-						}
-
-						if ( is_array( $d ) ) {
-							$tmp_d = maybe_serialize( $d );
-						}
-
-						$form_data[ $key ] = $tmp_d;
+						$form_data[ $key ] = $this->checkview_cf7_entry_meta_value( $key, $d );
 					}
 
 					if ( in_array( $key, $uploaded_files, true ) ) {
@@ -470,6 +459,9 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 
 				// Deferred to `wpcf7_submit` — see the registration comment.
 				$this->pending_test_id = $checkview_test_id;
+
+				// Used by this clone only.
+				$this->unpiped_values = array();
 			}
 		}
 
@@ -580,16 +572,20 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		 * Records the submitted value of a piped select field for the CheckView entry.
 		 *
 		 * With a pipe such as "Sales|sales@example.com", CF7 replaces the
-		 * submitted "Sales" with "sales@example.com" in its posted data, and its
-		 * mail tags read that data. CheckView compares its entry with the option
-		 * it selected, so the entry needs "Sales". This keeps the submitted
-		 * values for the entry only and returns CF7's value unchanged, so the
-		 * notification still goes where a real submission sends it.
+		 * submitted "Sales" with "sales@example.com" in its posted data, and
+		 * everything that reads that data (mail tags in the recipient, subject,
+		 * body and headers, Mail (2), integrations) sees the piped value.
+		 * CheckView compares its entry with the option it selected, so the entry
+		 * needs "Sales". This keeps the submitted values for the entry only and
+		 * returns CF7's value unchanged, so the recipient resolves as it does
+		 * for a real submission before CheckView redirects the email to its
+		 * test inbox.
 		 *
 		 * Handles single and multiple selects. A drop-down left blank reaches
 		 * here as an empty array and is left alone.
 		 *
 		 * @since 2.0.22
+		 * @since 2.6.4 Returns the value unchanged and records the submitted values for the entry instead.
 		 *
 		 * @param array|mixed $value      Values after CF7 applied the pipes.
 		 * @param mixed       $value_orig Submitted value: a string, or an array for a multiple select.
@@ -604,10 +600,6 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 
 			$submitted = is_array( $value_orig ) ? array_values( $value_orig ) : array( $value_orig );
 			$piped     = array_values( $value );
-
-			if ( count( $submitted ) !== count( $piped ) ) {
-				return $value;
-			}
 
 			foreach ( $submitted as $item ) {
 				if ( ! is_string( $item ) ) {
@@ -625,17 +617,30 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		}
 
 		/**
-		 * Value to store in the CheckView entry for a CF7 field.
+		 * Meta value to store in the CheckView entry for a CF7 field.
+		 *
+		 * A piped select stores the submitted values instead of the piped ones.
+		 * Arrays are serialized; strings have quotes and slashes encoded, as
+		 * the entry clone always did.
 		 *
 		 * @since 2.6.4
 		 *
 		 * @param string $key   Field name.
 		 * @param mixed  $value Value from CF7's posted data.
 		 *
-		 * @return mixed The submitted (unpiped) values for a piped select, otherwise $value.
+		 * @return mixed
 		 */
-		public function checkview_cf7_entry_value( $key, $value ) {
-			return $this->unpiped_values[ $key ] ?? $value;
+		public function checkview_cf7_entry_meta_value( $key, $value ) {
+			$value = $this->unpiped_values[ $key ] ?? $value;
+
+			if ( is_array( $value ) ) {
+				return maybe_serialize( $value );
+			}
+
+			$bl = array( '\"', "\'", '/', '\\', '"', "'" );
+			$wl = array( '&quot;', '&#039;', '&#047;', '&#092;', '&quot;', '&#039;' );
+
+			return str_replace( $bl, $wl, $value );
 		}
 	}
 
