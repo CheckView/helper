@@ -40,6 +40,14 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		 * @var string
 		 */
 		protected $pending_test_id = '';
+
+		/**
+		 * Submitted values of piped select fields, by field name.
+		 *
+		 * @var array<string, string[]>
+		 */
+		protected $unpiped_values = array();
+
 		/**
 		 * Constructor.
 		 *
@@ -137,10 +145,9 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 				99
 			);
 
-			// Set Piped values back to original values for required select fields.
+			// Keep the submitted values of piped select fields (required and
+			// optional) for the CheckView entry; CF7's own data keeps the piped ones.
 			add_filter( 'wpcf7_posted_data_select*', array( $this, 'checkview_handled_cf7_piped_data' ), 99, 3 );
-
-			// Set Piped values back to original values for optional select fields.
 			add_filter( 'wpcf7_posted_data_select', array( $this, 'checkview_handled_cf7_piped_data' ), 99, 3 );
 
 			// disable_actions enumeration: when the flow's disable_actions flag
@@ -381,6 +388,7 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 					}
 
 					if ( ! in_array( $key, $not_allowed_tags, true ) && ! in_array( $key, $uploaded_files, true ) ) {
+						$d     = $this->checkview_cf7_entry_value( $key, $d );
 						$tmp_d = $d;
 
 						if ( ! is_array( $d ) ) {
@@ -569,28 +577,65 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		}
 
 		/**
-		 * Assign original data instead of piped data to fields during CF7 submissions.
+		 * Records the submitted value of a piped select field for the CheckView entry.
+		 *
+		 * With a pipe such as "Sales|sales@example.com", CF7 replaces the
+		 * submitted "Sales" with "sales@example.com" in its posted data, and its
+		 * mail tags read that data. CheckView compares its entry with the option
+		 * it selected, so the entry needs "Sales". This keeps the submitted
+		 * values for the entry only and returns CF7's value unchanged, so the
+		 * notification still goes where a real submission sends it.
+		 *
+		 * Handles single and multiple selects. A drop-down left blank reaches
+		 * here as an empty array and is left alone.
 		 *
 		 * @since 2.0.22
 		 *
-		 * @param array|mixed|string $value Piped value.
-		 * @param array|mixed|string $value_orig Original value.
-		 * @param mixed              $tag Tag.
+		 * @param array|mixed $value      Values after CF7 applied the pipes.
+		 * @param mixed       $value_orig Submitted value: a string, or an array for a multiple select.
+		 * @param mixed       $tag        Form tag.
 		 *
-		 * @return array|mixed|string
+		 * @return array|mixed The value CF7 passed, unchanged.
 		 */
-		public function checkview_handled_cf7_piped_data( $value, $value_orig, $tag ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Hook signature.
-			if ( ! is_array( $value ) || ! isset( $value[0] ) || ! is_string( $value[0] ) || ! is_string( $value_orig ) ) {
+		public function checkview_handled_cf7_piped_data( $value, $value_orig, $tag ) {
+			if ( ! is_array( $value ) || empty( $value ) || ! is_object( $tag ) || empty( $tag->name ) ) {
 				return $value;
 			}
 
-			if ( $value[0] !== $value_orig ) {
-				Checkview_Admin_Logs::add( 'api-logs', 'Detected piped CF7 select field, restoring original value.' );
+			$submitted = is_array( $value_orig ) ? array_values( $value_orig ) : array( $value_orig );
+			$piped     = array_values( $value );
 
-				return $value_orig;
+			if ( count( $submitted ) !== count( $piped ) ) {
+				return $value;
+			}
+
+			foreach ( $submitted as $item ) {
+				if ( ! is_string( $item ) ) {
+					return $value;
+				}
+			}
+
+			if ( $submitted !== $piped ) {
+				Checkview_Admin_Logs::add( 'api-logs', 'Detected piped CF7 select field, keeping its submitted value for the CheckView entry.' );
+
+				$this->unpiped_values[ $tag->name ] = $submitted;
 			}
 
 			return $value;
+		}
+
+		/**
+		 * Value to store in the CheckView entry for a CF7 field.
+		 *
+		 * @since 2.6.4
+		 *
+		 * @param string $key   Field name.
+		 * @param mixed  $value Value from CF7's posted data.
+		 *
+		 * @return mixed The submitted (unpiped) values for a piped select, otherwise $value.
+		 */
+		public function checkview_cf7_entry_value( $key, $value ) {
+			return $this->unpiped_values[ $key ] ?? $value;
 		}
 	}
 
