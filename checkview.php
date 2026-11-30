@@ -86,6 +86,14 @@ function checkview_invalidate_opcache( $reason = '' ) {
 		return;
 	}
 
+	$reason = $reason ? $reason : 'unspecified';
+	$script = isset( $_SERVER['SCRIPT_FILENAME'] ) ? (string) wp_unslash( $_SERVER['SCRIPT_FILENAME'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Compared as a path, never output.
+	if ( ! checkview_opcache_api_allowed( (string) ini_get( 'opcache.restrict_api' ), $script ) ) {
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Desired production debug logging.
+		error_log( sprintf( '[CheckView] OPcache not invalidated: the host restricts the OPcache API (opcache.restrict_api) for this request (reason: %s)', $reason ) );
+		return;
+	}
+
 	$dir   = plugin_dir_path( __FILE__ );
 	$files = new RecursiveIteratorIterator(
 		new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS )
@@ -100,7 +108,29 @@ function checkview_invalidate_opcache( $reason = '' ) {
 	}
 
 	// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Desired production debug logging.
-	error_log( sprintf( '[CheckView] OPcache invalidated %d PHP files in %s (reason: %s)', $count, $dir, $reason ? $reason : 'unspecified' ) );
+	error_log( sprintf( '[CheckView] OPcache invalidated %d PHP files in %s (reason: %s)', $count, $dir, $reason ) );
+}
+
+/**
+ * Whether this request may call the OPcache API.
+ *
+ * With opcache.restrict_api set, PHP allows the API only to requests whose
+ * script path starts with that value, and answers every other call with a
+ * warning (one per file invalidated). This applies the same test first.
+ *
+ * @since 2.6.4
+ *
+ * @param string $restrict_api The opcache.restrict_api setting ('' when unset).
+ * @param string $script       The requested script's path (SCRIPT_FILENAME).
+ *
+ * @return bool
+ */
+function checkview_opcache_api_allowed( $restrict_api, $script ) {
+	if ( '' === $restrict_api ) {
+		return true;
+	}
+
+	return '' !== $script && 0 === strpos( $script, $restrict_api );
 }
 
 /**

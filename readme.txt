@@ -207,6 +207,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 == Changelog ==
 
+= 2.6.4 =
+* Updates: On hosts that restrict PHP's OPcache API (for example Pressable), the plugin no longer writes a PHP warning for each of its files when it updates, and its log line now says the cache was not cleared instead of claiming it was.
+
 = 2.6.3 =
 * Connection: The plugin now also accepts CheckView's signed token from the request URL when the Authorization header is missing or holds other credentials. This fixes CheckView's requests on servers that drop the Authorization header, and prepares for testing sites behind an HTTP basic auth password prompt, which CheckView will support in a later update.
 * Application passwords: On a site that uses WordPress application passwords and sits behind an HTTP basic auth password prompt, requests made while connecting a site or during a CheckView test (for example a form submitted through the REST API) are no longer read as an application password login, so WordPress will not reject them. This takes effect once CheckView supports testing sites behind HTTP basic auth. Other requests are unaffected.
