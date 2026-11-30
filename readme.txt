@@ -208,6 +208,10 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Changelog ==
 
 = 2.6.4 =
+* WP 7.2 compatibility: Bump "Tested up to" to 7.2.
+* WooCommerce: Declare compatibility with WooCommerce 11.3 (was 8.3), so WooCommerce no longer marks CheckView as untested with current versions.
+* Contact Form 7: A drop-down left empty no longer writes an "Undefined array key 0" PHP warning to the error log during a CheckView test.
+* Contact Form 7: On a form whose drop-down options send a different value than they show (CF7 "pipes", for example "Sales|sales@example.com"), the notification's recipient during a CheckView test is now worked out as it is for a real submission, so the test email reaches CheckView's inbox again. Since 2.6.3 an email addressed only through such a drop-down was left unaddressed, so the email test failed. CheckView's stored entry still records the option that was chosen, now also for multiple-choice drop-downs and for options whose label contains a quote or slash.
 * Updates: On hosts that restrict PHP's OPcache API (for example Pressable), the plugin no longer writes a PHP warning for each of its files when it is activated or updated, and its log line now says the cache was not cleared instead of claiming it was.
 
 = 2.6.3 =

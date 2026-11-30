@@ -18,7 +18,7 @@
  * License URI:       http://www.gnu.org/licenses/gpl-2.0.txt
  * Requires PHP:      8.0
  * WC requires at least: 7.0
- * WC tested up to: 8.3
+ * WC tested up to: 11.3
  */
 
 // If this file is called directly, abort.
