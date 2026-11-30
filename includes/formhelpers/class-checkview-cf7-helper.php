@@ -580,7 +580,7 @@ if ( ! class_exists( 'Checkview_Cf7_Helper' ) ) {
 		 * @return array|mixed|string
 		 */
 		public function checkview_handled_cf7_piped_data( $value, $value_orig, $tag ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Hook signature.
-			if ( ! is_array( $value ) || ! is_string( $value[0] ) || ! is_string( $value_orig ) ) {
+			if ( ! is_array( $value ) || ! isset( $value[0] ) || ! is_string( $value[0] ) || ! is_string( $value_orig ) ) {
 				return $value;
 			}
 
