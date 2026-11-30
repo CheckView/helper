@@ -28,6 +28,13 @@ jobs:
         if: ${{ !cancelled() }}
       - run: php tests/opcache-restrict-test.php
         if: ${{ !cancelled() }}
+      # Real OPcache: refused, allowed, and allowed for a relative CLI path.
+      - run: php -d opcache.enable_cli=1 -d opcache.restrict_api=/nonexistent/ tests/opcache-smoke-test.php
+        if: ${{ !cancelled() }}
+      - run: php -d opcache.enable_cli=1 -d opcache.restrict_api="$PWD/tests/" tests/opcache-smoke-test.php
+        if: ${{ !cancelled() }}
+      - run: cd tests && php -d opcache.enable_cli=1 -d opcache.restrict_api="$PWD/" opcache-smoke-test.php
+        if: ${{ !cancelled() }}
 
   deploy-scripts:
     name: Deploy scripts

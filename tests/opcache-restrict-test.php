@@ -10,8 +10,8 @@
  * the files were invalidated.
  *
  * The two functions under test are read from checkview.php and run in a test
- * namespace, where ini_get(), opcache_invalidate(), error_log(),
- * wp_unslash() and plugin_dir_path() are stubbed (unqualified calls resolve to the namespace
+ * namespace, where ini_get(), opcache_invalidate(), error_log() and
+ * plugin_dir_path() are stubbed (unqualified calls resolve to the namespace
  * first). Runs with plain PHP (8.0+) from the plugin root:
  *
  *     php tests/opcache-restrict-test.php
@@ -50,9 +50,6 @@ function error_log( $message ) {
 	global $logged;
 	$logged[] = $message;
 	return true;
-}
-function wp_unslash( $value ) {
-	return \stripslashes( $value );
 }
 function plugin_dir_path( $file ) {
 	return $GLOBALS['fixture_dir'] . '/';
@@ -114,9 +111,20 @@ check( 'no restriction allows a request with no script path', checkview_opcache_
 check( 'a restricted path refuses a request outside it', ! checkview_opcache_api_allowed( '/srv/admin/', '/srv/htdocs/index.php' ) );
 check( 'a restricted path allows a request under it', checkview_opcache_api_allowed( '/srv/htdocs/', '/srv/htdocs/wp-cron.php' ) );
 check( 'a restriction refuses a request with no script path', ! checkview_opcache_api_allowed( '/srv/htdocs/', '' ) );
+check( 'the match is a byte prefix, as in PHP (no directory boundary)', checkview_opcache_api_allowed( '/srv/htdocs', '/srv/htdocs2/x.php' ) );
 
 // The invalidation, over a fixture plugin folder with two PHP files.
 $GLOBALS['fixture_dir'] = sys_get_temp_dir() . '/checkview-opcache-' . getmypid();
+register_shutdown_function(
+	function () {
+		$dir = $GLOBALS['fixture_dir'];
+		foreach ( array( '/checkview.php', '/includes/a.php', '/readme.txt' ) as $file ) {
+			@unlink( $dir . $file );
+		}
+		@rmdir( $dir . '/includes' );
+		@rmdir( $dir );
+	}
+);
 @mkdir( $GLOBALS['fixture_dir'] . '/includes', 0777, true );
 file_put_contents( $GLOBALS['fixture_dir'] . '/checkview.php', '<?php' );
 file_put_contents( $GLOBALS['fixture_dir'] . '/includes/a.php', '<?php' );
@@ -132,6 +140,14 @@ check( 'restricted: no opcache_invalidate() call', array() === $invalidated );
 check( 'restricted: one log line', 1 === count( $logged ) );
 check( 'restricted: the log line says nothing was invalidated, with the reason', isset( $logged[0] ) && str_contains( $logged[0], 'OPcache not invalidated' ) && str_contains( $logged[0], 'version change 2.6.3 -> 2.6.4' ) );
 
+$_SERVER['SCRIPT_FILENAME'] = 'C:\\inetpub\\site\\index.php';
+$ini = array( 'opcache.restrict_api' => 'C:\\inetpub\\site\\' );
+$invalidated = array();
+$logged      = array();
+checkview_invalidate_opcache( 'windows path' );
+check( 'a backslash path is compared raw, not unslashed', 2 === count( $invalidated ) );
+$_SERVER['SCRIPT_FILENAME'] = '/srv/htdocs/index.php';
+
 $ini = array();
 $invalidated = array();
 $logged      = array();
@@ -145,10 +161,6 @@ $logged      = array();
 checkview_invalidate_opcache();
 check( 'allowed path: files invalidated', 2 === count( $invalidated ) );
 check( 'allowed path: an empty reason logs "unspecified"', isset( $logged[0] ) && str_contains( $logged[0], 'reason: unspecified' ) );
-
-array_map( 'unlink', array( $GLOBALS['fixture_dir'] . '/checkview.php', $GLOBALS['fixture_dir'] . '/includes/a.php', $GLOBALS['fixture_dir'] . '/readme.txt' ) );
-rmdir( $GLOBALS['fixture_dir'] . '/includes' );
-rmdir( $GLOBALS['fixture_dir'] );
 
 echo $failures ? "\n$failures failure(s)\n" : "\nAll passed\n";
 exit( $failures ? 1 : 0 );
