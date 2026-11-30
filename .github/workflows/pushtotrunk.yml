@@ -2,14 +2,14 @@ name: Plugin asset/readme update
 
 # Syncs readme.txt to WordPress.org without a release: SVN trunk plus the
 # readme in the current stable tag. Run it by hand from main (Actions > Run
-# workflow). Untick skip_assets to also sync .wordpress-org to the SVN assets.
+# workflow). Tick sync_assets to also sync .wordpress-org to the SVN assets.
 on:
   workflow_dispatch:
     inputs:
-      skip_assets:
-        description: 'Readme only (leave the SVN assets alone)'
+      sync_assets:
+        description: 'Also sync .wordpress-org to the SVN assets directory'
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -17,21 +17,31 @@ permissions:
 jobs:
   trunk:
     name: Push to trunk
-    # main only: the readme on development and quality can carry changelog
-    # entries for a version that is not released yet.
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      README_NAME: readme.txt
 
     steps:
+    # main only: the readme on development and quality can carry changelog
+    # entries for a version that is not released yet.
+    - name: Require main
+      if: github.ref != 'refs/heads/main'
+      run: |
+        echo "::error::Run this workflow from main, not ${GITHUB_REF_NAME}"
+        exit 1
+
     - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
 
     # The action copies the whole readme to SVN trunk, Stable tag included, so
     # a Stable tag that has no SVN tag yet must not be published.
     - name: Check the stable tag exists on WordPress.org
       run: |
-        tag=$(grep -m 1 -E '^Stable tag:' readme.txt | tr -d '\r' | awk '{print $NF}')
+        tag=$(grep -m 1 -E '^Stable tag:' "$README_NAME" | tr -d '\r' | awk '{print $NF}')
         test -n "$tag"
-        curl -fsS -o /dev/null "https://plugins.svn.wordpress.org/checkview/tags/$tag/readme.txt"
+        curl -fsSL --max-time 30 -o /dev/null "https://plugins.svn.wordpress.org/checkview/tags/$tag/$README_NAME"
 
     - name: WordPress.org plugin asset/readme updates
       uses: 10up/action-wordpress-plugin-asset-update@stable
@@ -40,5 +50,5 @@ jobs:
         SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
         SLUG: checkview
         IGNORE_OTHER_FILES: true
-        README_NAME: readme.txt
-        SKIP_ASSETS: ${{ inputs.skip_assets }}
+        # Assets are skipped unless sync_assets is ticked.
+        SKIP_ASSETS: ${{ !inputs.sync_assets }}
