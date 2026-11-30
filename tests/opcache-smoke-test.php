@@ -4,13 +4,15 @@
  *
  * opcache-restrict-test.php stubs the OPcache API; this one asks PHP itself.
  * For one restrict_api value per run, it calls the real opcache_invalidate()
- * and asserts that PHP warned exactly when the helper's rule says the API is
- * refused. CI runs it twice (see .github/workflows/pr.yml):
+ * and asserts that both PHP and the helper's rule give the expected outcome
+ * (the first argument: allowed or refused). CI runs it three ways (see
+ * .github/workflows/pr.yml):
  *
- *     php -d opcache.enable_cli=1 -d opcache.restrict_api=/nonexistent/ tests/opcache-smoke-test.php
- *     php -d opcache.enable_cli=1 -d opcache.restrict_api="$PWD/tests/" tests/opcache-smoke-test.php
+ *     php -d opcache.enable_cli=1 -d opcache.restrict_api=/nonexistent/ tests/opcache-smoke-test.php refused
+ *     php -d opcache.enable_cli=1 -d opcache.restrict_api="$PWD/tests/" tests/opcache-smoke-test.php allowed
+ *     cd tests && php -d opcache.enable_cli=1 -d opcache.restrict_api="$PWD/" opcache-smoke-test.php allowed
  *
- * Exits non-zero when PHP and the rule disagree, and skips (exit 0) when
+ * Exits non-zero when either disagrees with the expected outcome, or when
  * OPcache is not loaded.
  *
  * @package CheckView
@@ -23,9 +25,15 @@ if ( 'cli' !== PHP_SAPI ) {
 	exit( 1 );
 }
 
+$want = $argv[1] ?? '';
+if ( 'allowed' !== $want && 'refused' !== $want ) {
+	echo "usage: php -d opcache.enable_cli=1 -d opcache.restrict_api=... tests/opcache-smoke-test.php allowed|refused\n";
+	exit( 2 );
+}
+
 if ( ! function_exists( 'opcache_invalidate' ) ) {
-	echo "skip - OPcache is not loaded\n";
-	exit( 0 );
+	echo "FAIL - OPcache is not loaded, so nothing was tested\n";
+	exit( 1 );
 }
 
 $source = file_get_contents( __DIR__ . '/../checkview.php' );
@@ -36,9 +44,11 @@ if ( ! preg_match( '/function checkview_opcache_api_allowed\(.*?\n}\n/s', $sourc
 eval( $m[0] );
 
 // The helper's input, prepared as checkview_invalidate_opcache() does under the CLI.
-$script   = (string) ( $_SERVER['SCRIPT_FILENAME'] ?? '' );
-$real     = realpath( $script );
-$script   = false !== $real ? $real : $script;
+$script = (string) ( $_SERVER['SCRIPT_FILENAME'] ?? '' );
+if ( '' !== $script ) {
+	$real   = realpath( $script );
+	$script = false !== $real ? $real : $script;
+}
 $restrict = (string) ini_get( 'opcache.restrict_api' );
 $expected = checkview_opcache_api_allowed( $restrict, $script );
 
@@ -54,9 +64,10 @@ set_error_handler(
 opcache_invalidate( __FILE__, true );
 restore_error_handler();
 
-$allowed = ! $warned;
-$label   = sprintf( 'restrict_api "%s", script "%s": PHP %s, rule %s', $restrict, $script, $allowed ? 'allowed' : 'refused', $expected ? 'allows' : 'refuses' );
-if ( $allowed === $expected ) {
+$php_says  = $warned ? 'refused' : 'allowed';
+$rule_says = $expected ? 'allowed' : 'refused';
+$label     = sprintf( 'restrict_api "%s", script "%s": expected %s, PHP %s, rule %s', $restrict, $script, $want, $php_says, $rule_says );
+if ( $want === $php_says && $want === $rule_says ) {
 	echo "ok   - $label\n";
 	exit( 0 );
 }
