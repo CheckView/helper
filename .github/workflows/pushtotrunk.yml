@@ -37,7 +37,8 @@ jobs:
         echo "::error::Run this workflow from main, not ${GITHUB_REF_NAME}"
         exit 1
 
-    - uses: actions/checkout@v4
+    # Pinned to a commit: see pushtosvn.yml.
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         persist-credentials: false
 
@@ -50,7 +51,7 @@ jobs:
         curl -fsSL --max-time 30 -o /dev/null "https://plugins.svn.wordpress.org/checkview/tags/$tag/$README_NAME"
 
     - name: WordPress.org plugin asset/readme updates
-      uses: 10up/action-wordpress-plugin-asset-update@stable
+      uses: 10up/action-wordpress-plugin-asset-update@2480306f6f693672726d08b5917ea114cb2825f7 # 2.2.0
       env:
         SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
         SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
