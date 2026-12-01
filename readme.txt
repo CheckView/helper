@@ -733,7 +733,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Upgrade Notice ==
 
 = 2.6.4 =
-Fixes email tests that failed since 2.6.3 on Contact Form 7 forms that pick the recipient from a drop-down.
+Fixes email tests that failed since 2.6.3 on Contact Form 7 forms whose drop-down options carry the recipient address (CF7 pipes, such as "Sales|sales@example.com").
 
 = 2.6.3 =
 Email tests now fail when a form's notification has no valid recipient, as the real email would. If a test turns red after this update, check that form's recipient (To) setting.
