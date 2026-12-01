@@ -1,10 +1,8 @@
 name: "Deploy to WordPress.org"
 
 on:
+  # To re-run a release by hand, pick its tag under "Use workflow from".
   workflow_dispatch:
-    inputs:
-      tags:
-        description: 'Tag to run for'
   push:
     tags:
       - "v*"
@@ -21,13 +19,18 @@ jobs:
     needs: phpcs
     runs-on: ubuntu-latest
     steps:
-      # A manual run from a branch would publish that branch under its ref
-      # name, so only a v* tag may deploy (Actions > Run workflow > pick the tag).
+      # The deploy action takes the version from the ref the run is on, so a
+      # manual run on anything but a v* tag must not reach it. Checked in the
+      # shell because it is case-sensitive, like the push filter above.
       - name: Require a v* tag
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: |
-          echo "::error::Run this workflow from a v* tag, not ${GITHUB_REF}"
-          exit 1
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *)
+              echo "::error::Run this workflow from a v* tag, not ${GITHUB_REF}"
+              exit 1
+              ;;
+          esac
 
       # Third-party actions are pinned to a commit so a moved tag or branch
       # cannot change what runs next to the SVN credentials.
