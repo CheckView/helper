@@ -1,13 +1,15 @@
 name: "Deploy to WordPress.org"
 
 on:
+  # A manual run must be started from a v* tag ("Use workflow from"). The
+  # deploy action skips a version that is already on WordPress.org.
   workflow_dispatch:
-    inputs:
-      tags:
-        description: 'Tag to run for'
   push:
     tags:
       - "v*"
+
+permissions:
+  contents: read
 
 jobs:
   phpcs:
@@ -18,7 +20,24 @@ jobs:
     needs: phpcs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@main
+      # The deploy action takes the version from the ref the run is on, so a
+      # manual run on anything but a v* tag must not reach it. Checked in the
+      # shell because it is case-sensitive, like the push filter above.
+      - name: Require a v* tag
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *)
+              echo "::error::Run this workflow from a v* tag, not ${GITHUB_REF}"
+              exit 1
+              ;;
+          esac
+
+      # Third-party actions are pinned to a commit so a moved tag or branch
+      # cannot change what runs next to the SVN credentials.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build
         run: |
           composer install --no-dev --prefer-dist --optimize-autoloader --no-scripts
@@ -27,7 +46,7 @@ jobs:
         run: sudo apt-get install subversion
 
       - name: WordPress Plugin Deploy
-        uses: 10up/action-wordpress-plugin-deploy@stable
+        uses: 10up/action-wordpress-plugin-deploy@54bd289b8525fd23a5c365ec369185f2966529c2 # 2.3.0
         env:
           SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
           SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
