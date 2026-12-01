@@ -7,7 +7,7 @@ Tested up to: 7.2
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.6.3
+Stable tag: 2.6.4
 
 [CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
 
@@ -731,6 +731,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.4 =
+Fixes email tests that failed since 2.6.3 on Contact Form 7 forms whose drop-down options carry the recipient address (CF7 pipes, such as "Sales|sales@example.com").
 
 = 2.6.3 =
 Email tests now fail when a form's notification has no valid recipient, as the real email would. If a test turns red after this update, check that form's recipient (To) setting.
