@@ -1,7 +1,8 @@
 name: "Deploy to WordPress.org"
 
 on:
-  # To re-run a release by hand, pick its tag under "Use workflow from".
+  # A manual run must be started from a v* tag ("Use workflow from"). The
+  # deploy action skips a version that is already on WordPress.org.
   workflow_dispatch:
   push:
     tags:
