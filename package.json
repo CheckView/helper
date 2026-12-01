@@ -38,7 +38,8 @@
       "serialize-javascript@<7.1.3": "^7.1.3",
       "katex@>=0.11.0 <0.18.2": "^0.18.2",
       "@wordpress/env>rimraf": "^6.1.4",
-      "markdownlint-cli>minimatch": "~11.0.9"
+      "markdownlint-cli>minimatch": "~11.0.9",
+      "cross-spawn@>=7.0.0 <7.1.0": "^7.1.0"
     }
   }
 }
