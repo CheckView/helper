@@ -365,6 +365,77 @@ if ( ! function_exists( 'checkview_complete_test' ) ) {
 	}
 }
 
+if ( ! function_exists( 'checkview_test_suppression_requested' ) ) {
+	/**
+	 * Whether a test's per-test options ask to hold back integrations
+	 * (`disable_webhooks_<uuid>` or `disable_actions_<uuid>` set to `'true'`).
+	 *
+	 * Only true while the test is live: `checkview_complete_test()` deletes
+	 * the options. Test orders keep the answer in
+	 * `CheckView::META_SUPPRESS_INTEGRATIONS`.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param string $test_id Test id.
+	 * @return bool
+	 */
+	function checkview_test_suppression_requested( $test_id ) {
+		if ( ! $test_id ) {
+			return false;
+		}
+
+		return get_option( 'disable_webhooks_' . $test_id ) === 'true'
+			|| get_option( 'disable_actions_' . $test_id ) === 'true';
+	}
+}
+
+if ( ! function_exists( 'checkview_is_suppressible_test_customer' ) ) {
+	/**
+	 * Whether `customer.*` webhooks for a user should be held back because a
+	 * CheckView test created the user (stores that require an account at
+	 * checkout) and that test asked to hold back integrations.
+	 *
+	 * Same invariant as `checkview_is_suppressible_test_order()`: the user
+	 * carries the test id (`CheckView::META_TEST_USER`), and either the
+	 * test's options are still set or the user carries
+	 * `CheckView::META_SUPPRESS_INTEGRATIONS` with the same test id. Covers
+	 * later requests that save the customer (an order completed by a
+	 * background job updates the paying customer) after the options are gone.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param mixed $user_id User id (webhook `$arg`, int or numeric string).
+	 * @return bool
+	 */
+	function checkview_is_suppressible_test_customer( $user_id ) {
+		if ( get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return false;
+		}
+		if ( ! is_numeric( $user_id ) || (int) $user_id <= 0 ) {
+			return false;
+		}
+		$user_id = (int) $user_id;
+
+		$test_id = (string) get_user_meta( $user_id, CheckView::META_TEST_USER, true );
+		if ( '' === $test_id || ! checkview_is_valid_uuid( $test_id ) ) {
+			return false;
+		}
+
+		$suppress = checkview_test_suppression_requested( $test_id )
+			|| get_user_meta( $user_id, CheckView::META_SUPPRESS_INTEGRATIONS, true ) === $test_id;
+
+		if ( $suppress ) {
+			static $logged = array();
+			if ( ! isset( $logged[ $user_id ] ) ) {
+				Checkview_Admin_Logs::add( 'ip-logs', "SUPPRESS for test customer #{$user_id} (test {$test_id}) — intentional, per Disable Actions setting" );
+				$logged[ $user_id ] = true;
+			}
+		}
+
+		return $suppress;
+	}
+}
+
 if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 	/**
 	 * Determines whether webhooks/actions on a WooCommerce order should be
@@ -374,10 +445,15 @@ if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 	 *   (1) the order has a valid `checkview_test_id` UUID meta (set by
 	 *       `checkview_stamp_order_meta` at order creation time when
 	 *       `CHECKVIEW_TEST_ID` was defined), AND
-	 *   (2) a per-test option (`disable_webhooks_<uuid>` or
-	 *       `disable_actions_<uuid>`) is still set to `'true'` (test is still
-	 *       active in our system; cleanup happens at request end via
-	 *       `checkview_complete_test`).
+	 *   (2) the test asked to hold back integrations: either a per-test
+	 *       option (`disable_webhooks_<uuid>` or `disable_actions_<uuid>`) is
+	 *       still `'true'`, or the order carries
+	 *       `CheckView::META_SUPPRESS_INTEGRATIONS` with the same test id.
+	 *       The options only live until the request that placed the order
+	 *       ends (`checkview_complete_test`); the order meta, stamped with the
+	 *       test id while they were set, covers later saves of the order by
+	 *       other requests (another plugin's background job, WP-Cron) until
+	 *       the order is deleted.
 	 *
 	 * Either condition missing → fall through, deliver the webhook / fire the
 	 * action. Default-on safety, not default-off.
@@ -420,17 +496,28 @@ if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 			return false;
 		}
 
+		// A refund (some refund hooks pass its id) is never stamped; the
+		// order it belongs to is.
+		if ( class_exists( 'WC_Order_Refund' ) && $order instanceof WC_Order_Refund ) {
+			$order = wc_get_order( $order->get_parent_id() );
+			if ( ! is_object( $order ) || ! method_exists( $order, 'get_meta' ) ) {
+				return false;
+			}
+		}
+
 		// Invariant 1: order has a valid checkview_test_id UUID meta.
 		$test_id = $order->get_meta( CheckView::PARAM_TEST_ID );
 		if ( ! $test_id || ! checkview_is_valid_uuid( $test_id ) ) {
 			return false;
 		}
 
-		// Invariant 2: per-test option still active (either flag triggers
-		// suppression — matches the SaaS-side single-toggle design where one
-		// flag sends both query params and both options get set).
-		$suppress = ( get_option( 'disable_webhooks_' . $test_id ) === 'true' )
-				|| ( get_option( 'disable_actions_' . $test_id ) === 'true' );
+		// Invariant 2: the test asked for suppression. The per-test options
+		// (either flag triggers suppression — matches the SaaS-side
+		// single-toggle design where one flag sends both query params and
+		// both options get set) are gone once the order-placing request
+		// ends; the order meta keeps the answer for later saves.
+		$suppress = checkview_test_suppression_requested( $test_id )
+				|| $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) === $test_id;
 
 		$order_id = (int) $order->get_id();
 
@@ -443,7 +530,7 @@ if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 			if ( ! isset( $logged_failures[ $order_id ] ) ) {
 				Checkview_Admin_Logs::add(
 					'ip-logs',
-					"Suppress gate failed for order #{$order_id} (test {$test_id}): no active suppression option found"
+					"Suppress gate failed for order #{$order_id} (test {$test_id}): no suppression option or order meta for this test"
 				);
 				$logged_failures[ $order_id ] = true;
 			}

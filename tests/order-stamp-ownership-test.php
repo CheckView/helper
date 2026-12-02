@@ -104,6 +104,9 @@ class CV_T_Order extends WC_Order {
 	public function get_parent_id( $context = 'view' ) {
 		return $this->data['parent_id'];
 	}
+	public function get_customer_id( $context = 'view' ) {
+		return 0;
+	}
 	public function get_status( $context = 'view' ) {
 		return $this->data['status'];
 	}
@@ -113,9 +116,14 @@ class CV_T_Order extends WC_Order {
 	public function update_meta_data( $key, $value ) {
 		$this->data['meta'][ $key ] = $value;
 	}
+	public function get_changes() {
+		return array();
+	}
 	public function save() {
 		$woo = $GLOBALS['cv_t_woo'];
-		$woo->checkview_stamp_new_order_object( $this ); // woocommerce_before_order_object_save
+		// woocommerce_before_order_object_save: the always-on hook, then the test-mode one.
+		$woo->checkview_inherit_suppression_from_parent( $this );
+		$woo->checkview_stamp_new_order_object( $this );
 		if ( ! empty( $GLOBALS['cv_t_abort_next_write'] ) ) {
 			// create() threw: WC catches it, skips after-save and writes nothing.
 			$GLOBALS['cv_t_abort_next_write'] = false;
@@ -170,12 +178,37 @@ function WC() {
 /* ---- Code under test ---------------------------------------------------- */
 
 class CheckView {
-	const PARAM_TEST_ID = 'checkview_test_id';
+	const PARAM_TEST_ID              = 'checkview_test_id';
+	const META_TEST_USER             = '_checkview_test_user';
+	const META_SUPPRESS_INTEGRATIONS = '_checkview_suppress_integrations';
+}
+/**
+ * Suppression itself is covered by tests/order-integration-suppression-test.php.
+ * CI also runs this file with CV_T_OPTIONS_ON=1 (the test's Disable Actions
+ * options set), so every ownership and write-count check holds both ways.
+ */
+function checkview_test_suppression_requested( $test_id ) {
+	return '1' === getenv( 'CV_T_OPTIONS_ON' );
+}
+function checkview_is_valid_uuid( $uuid ) {
+	return is_string( $uuid ) && 1 === preg_match( '/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i', $uuid );
+}
+function get_user_meta( $user_id, $key = '', $single = false ) {
+	return '';
+}
+function add_user_meta( $user_id, $key, $value, $unique = false ) {
+	return true;
 }
 require CHECKVIEW_INC_DIR . 'woocommercehelper/class-checkview-woo-automated-testing.php';
 
 // The constructor runs request-time setup the stamper does not need.
 $GLOBALS['cv_t_woo'] = ( new ReflectionClass( 'Checkview_Woo_Automated_Testing' ) )->newInstanceWithoutConstructor();
+// A Woo checkout test's front-end request registers the test-mode stampers.
+$cv_t_stampers = new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' );
+if ( PHP_VERSION_ID < 80100 ) { // CI runs 8.0; deprecated (no effect) since 8.1.
+	$cv_t_stampers->setAccessible( true );
+}
+$cv_t_stampers->setValue( $GLOBALS['cv_t_woo'], true );
 
 /* ---- Helpers ------------------------------------------------------------ */
 
@@ -337,7 +370,9 @@ cv_t_case();
 $other_parent = cv_t_existing( array( 'meta' => array( 'checkview_test_id' => OTHER_UUID, 'payment_made_by' => 'checkview' ) ) );
 $other_child  = new CV_T_Order( array( 'created_via' => 'dokan', 'parent_id' => $other_parent ) );
 $other_child->save();
-cv_t_check( "a sub-order of another test's order is NOT stamped by this test", null === cv_t_stamp_of( $other_child->get_id() ) );
+cv_t_check( "a sub-order of another test's order is NOT stamped by this test", TEST_UUID !== cv_t_stamp_of( $other_child->get_id() ) );
+cv_t_check( "it carries its parent's test id instead (copied by the always-on hook)", OTHER_UUID === cv_t_stamp_of( $other_child->get_id() ) );
+cv_t_check( "it gets no suppression record from this test's options", null === ( $GLOBALS['cv_t_db'][ $other_child->get_id() ]['meta']['_checkview_suppress_integrations'] ?? null ) );
 
 // A plugin re-saves the bot's new order from inside woocommerce_new_order.
 cv_t_case();
@@ -398,6 +433,9 @@ $GLOBALS['cv_t_db'][ $gap_parent ]['meta']['checkview_test_id'] = TEST_UUID;
 wc_get_order( $gap_parent )->save();
 wc_get_order( $gap_child )->save();
 cv_t_check( 'a sub-order is stamped once its parent turns out to carry this test id (first-wins path)', TEST_UUID === cv_t_stamp_of( $gap_child ) );
+// With the options on, the parent's save adds the suppression record in one
+// extra write (late addition), without recursing; with them off, no extra write.
+cv_t_check( 'the first-wins parent save adds at most one helper write', ( '1' === getenv( 'CV_T_OPTIONS_ON' ) ? 2 : 1 ) === $GLOBALS['cv_t_writes'][ $gap_parent ] );
 
 /* ---- First wins --------------------------------------------------------- */
 
