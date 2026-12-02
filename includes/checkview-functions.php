@@ -421,8 +421,18 @@ if ( ! function_exists( 'checkview_is_suppressible_test_customer' ) ) {
 			return false;
 		}
 
-		return checkview_test_suppression_requested( $test_id )
+		$suppress = checkview_test_suppression_requested( $test_id )
 			|| get_user_meta( $user_id, CheckView::META_SUPPRESS_INTEGRATIONS, true ) === $test_id;
+
+		if ( $suppress ) {
+			static $logged = array();
+			if ( ! isset( $logged[ $user_id ] ) ) {
+				Checkview_Admin_Logs::add( 'ip-logs', "SUPPRESS for test customer #{$user_id} (test {$test_id}) — intentional, per Disable Actions setting" );
+				$logged[ $user_id ] = true;
+			}
+		}
+
+		return $suppress;
 	}
 }
 

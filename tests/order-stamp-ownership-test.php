@@ -104,6 +104,9 @@ class CV_T_Order extends WC_Order {
 	public function get_parent_id( $context = 'view' ) {
 		return $this->data['parent_id'];
 	}
+	public function get_customer_id( $context = 'view' ) {
+		return 0;
+	}
 	public function get_status( $context = 'view' ) {
 		return $this->data['status'];
 	}
@@ -171,11 +174,22 @@ function WC() {
 
 class CheckView {
 	const PARAM_TEST_ID              = 'checkview_test_id';
+	const META_TEST_USER             = '_checkview_test_user';
 	const META_SUPPRESS_INTEGRATIONS = '_checkview_suppress_integrations';
 }
-/** Suppression is covered by tests/order-integration-suppression-test.php. */
+/**
+ * Suppression itself is covered by tests/order-integration-suppression-test.php.
+ * CI also runs this file with CV_T_OPTIONS_ON=1 (the test's Disable Actions
+ * options set), so every ownership and write-count check holds both ways.
+ */
 function checkview_test_suppression_requested( $test_id ) {
-	return false;
+	return '1' === getenv( 'CV_T_OPTIONS_ON' );
+}
+function get_user_meta( $user_id, $key = '', $single = false ) {
+	return '';
+}
+function add_user_meta( $user_id, $key, $value, $unique = false ) {
+	return true;
 }
 require CHECKVIEW_INC_DIR . 'woocommercehelper/class-checkview-woo-automated-testing.php';
 
