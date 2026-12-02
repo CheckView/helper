@@ -88,6 +88,37 @@ class Checkview_Woo_Automated_Testing {
 	private $parent_is_test_order = array();
 
 	/**
+	 * Per-request memo: parent order id => whether it carries this test's
+	 * suppression record (`CheckView::META_SUPPRESS_INTEGRATIONS`).
+	 *
+	 * @since 2.6.5
+	 *
+	 * @var array<int, bool>
+	 */
+	private $parent_has_suppression = array();
+
+	/**
+	 * Per-request memo for the always-on sub-order inheritance: parent order
+	 * id => array( test id or '', whether the parent carries a matching
+	 * suppression record ).
+	 *
+	 * @since 2.6.5
+	 *
+	 * @var array<int, array{0: string, 1: bool}>
+	 */
+	private $parent_test_stamp = array();
+
+	/**
+	 * Whether this request registered the test-mode order stampers
+	 * (`checkview_test_mode()`: a Woo checkout test, front end).
+	 *
+	 * @since 2.6.5
+	 *
+	 * @var bool
+	 */
+	private $test_stampers_registered = false;
+
+	/**
 	 * Constructor.
 	 *
 	 * Initiates class properties, adds hooks.
@@ -251,8 +282,9 @@ class Checkview_Woo_Automated_Testing {
 			// registered on `woocommerce_blocks_loaded`; Freshdesk #24669
 			// follow-up). Registered always-on, like the webhook filter above,
 			// because the enqueue can also happen outside the test request;
-			// the callback engages only for stamped test orders whose
-			// `disable_*_<uuid>` option is still active.
+			// the callback engages only for stamped test orders whose test
+			// asked to hold back integrations (option still set, or the
+			// order's suppression record).
 			$this->loader->add_filter(
 				'mailchimp_should_push_order',
 				$this,
@@ -329,6 +361,33 @@ class Checkview_Woo_Automated_Testing {
 				'checkview_exclude_test_orders_from_rest',
 				10,
 				2
+			);
+
+			// Single-order reads (`GET /wc/v3/orders/<id>`): the list guard
+			// above stops a poller discovering a test order, but a subscriber
+			// that is sent an order id (an `action.*` webhook, a stale queue)
+			// would fetch it here. Answers 404 for a test order whose test
+			// asked to hold back integrations. Always-on for the same reason.
+			$this->loader->add_filter(
+				'rest_pre_dispatch',
+				$this,
+				'checkview_hide_suppressed_test_order_from_rest',
+				10,
+				3
+			);
+
+			// Sub-orders a plugin creates for a test order from a background
+			// job (marketplace vendor orders, order splitting) run with no
+			// CheckView test in the request, so the test-mode stampers never
+			// see them. Copy the parent's stamp and suppression record before
+			// the first write, so the sub-order's own `order.created` is held
+			// back too. The parent's stamp is the proof of ownership.
+			$this->loader->add_action(
+				'woocommerce_before_order_object_save',
+				$this,
+				'checkview_inherit_suppression_from_parent',
+				self::STAMP_PRIORITY,
+				1
 			);
 
 			// Hide the test product from the unauthenticated Store API. The
@@ -1235,6 +1294,7 @@ class Checkview_Woo_Automated_Testing {
 				self::STAMP_PRIORITY,
 				1
 			);
+			$this->test_stampers_registered = true;
 
 			$this->loader->add_action(
 				'woocommerce_order_status_changed',
@@ -1383,16 +1443,19 @@ class Checkview_Woo_Automated_Testing {
 	 * topic prefixes and gated on `payment_method/payment_made_by === 'checkview'`
 	 * with `defined('CHECKVIEW_DISABLE_WEBHOOKS')`. The new design delegates to
 	 * `checkview_is_suppressible_test_order()` which implements the unified safety
-	 * invariant (UUID order meta + active per-test option) — gateway-agnostic
-	 * and topic-broadened (covers `order.*`, `subscription.*`, `coupon.*`,
-	 * `product.*`).
+	 * invariant (UUID order meta + the test asked for suppression: per-test
+	 * option still set, or the order's `CheckView::META_SUPPRESS_INTEGRATIONS`
+	 * record) — gateway-agnostic.
 	 *
-	 * `customer.*` topics are explicitly excluded because they are user-scoped
-	 * (not order-scoped) — `wc_get_order()` on a customer ID would either
-	 * return false (typical) or coincidentally resolve to a different
-	 * resource's order (extremely rare ID overlap), and either way the
-	 * downstream gate would correctly fail. Excluding them upfront avoids
-	 * any ambiguity and keeps the customer-scoped topic delivery path clean.
+	 * Branches: `action.*` topics on order hooks and `order.*` /
+	 * `subscription.*` go through the order predicate; `customer.*` through
+	 * `checkview_is_suppressible_test_customer()` (never `wc_get_order()`, a
+	 * customer id is not an order id); everything else (`product.*`,
+	 * `coupon.*`, other `customer.*`) only during the live test request. The
+	 * kill switch turns all of them off.
+	 *
+	 * WooCommerce runs this filter once, in the request that fires the topic;
+	 * the async delivery and its retries do not call it again.
 	 *
 	 * @param bool   $should_deliver Delivery status.
 	 * @param object $webhook_object Webhook object.
@@ -1402,7 +1465,29 @@ class Checkview_Woo_Automated_Testing {
 	 * @return bool
 	 */
 	public function checkview_filter_webhooks( $should_deliver, $webhook_object, $arg ) {
+		// Incident kill switch: every branch below delivers as WooCommerce would.
+		if ( get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return $should_deliver;
+		}
+
 		$topic = $webhook_object->get_topic();
+
+		// Custom `action.<hook>` topics on order hooks: the payload is the
+		// hook's first argument, the order id, which the subscriber then
+		// looks up. An order object is always checked; an id only for hooks
+		// known to pass an order first, because on HPOS stores an order id
+		// can equal an unrelated post or comment id.
+		// Falls through otherwise, so the live-test gate at the end still
+		// holds back every `action.*` topic during the test request.
+		// WooCommerce subscribes to the second segment of the topic, even
+		// when the topic has a suffix (`action.<hook>.<suffix>`).
+		$topic_parts = explode( '.', (string) $topic );
+		if ( 'action' === $topic_parts[0] && isset( $topic_parts[1] )
+			&& ( $arg instanceof WC_Order || $this->checkview_is_order_action_hook( $topic_parts[1] ) ) ) {
+			if ( ! empty( $arg ) && checkview_is_suppressible_test_order( $arg ) ) {
+				return false;
+			}
+		}
 
 		// Order-scoped topics: `order.*`, `subscription.*`. $arg is an order
 		// (or subscription, which WC stores as an order). The canonical
@@ -1417,17 +1502,27 @@ class Checkview_Woo_Automated_Testing {
 				return false;
 			}
 
+			// The test's own order, in the test request, on the save that is
+			// about to stamp it: `order.updated` fires inside the data store's
+			// update, before `woocommerce_after_order_object_save` stamps an
+			// existing order (a pending order the checkout reuses), so the
+			// order carries no test id yet.
+			if ( $order && defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID
+				&& checkview_test_suppression_requested( CHECKVIEW_TEST_ID )
+				&& $this->checkview_is_test_checkout_order( $order ) ) {
+				return false;
+			}
+
 			// `order.deleted` topic: by the time WC dispatches this webhook,
 			// `wc_get_order($arg)` returns false because the order has been
 			// removed from the DB by `checkview_delete_orders`. Without this
 			// branch the suppression check above falls through and the
 			// deletion event reaches Shippo et al. for an order they never
 			// got an `order.created` for (we suppressed that earlier).
-			// `checkview_delete_orders` sets a 3-day transient before
-			// deleting each of OUR test orders; if that transient is present,
-			// the deletion was driven by us and should be suppressed
-			// downstream (TTL covers WC's webhook-retry backoff which can
-			// extend to multiple days on a failing endpoint).
+			// `checkview_delete_orders` sets a short transient before
+			// deleting each of OUR test orders whose test asked to hold back
+			// integrations; if that transient is present, the deletion was
+			// driven by us and should be suppressed downstream.
 			//
 			// CRITICAL: scope this to the `order.deleted` topic specifically.
 			// Other order.* topics (created/updated) can also have `! $order`
@@ -1447,6 +1542,15 @@ class Checkview_Woo_Automated_Testing {
 			return $should_deliver;
 		}
 
+		// A customer a test created (account-required checkout): held back
+		// for as long as the user exists, not only during the test request.
+		// A later request can save the customer (an order completed by a
+		// background job updates the paying customer) after the per-test
+		// options are gone.
+		if ( 0 === strpos( (string) $topic, 'customer.' ) && checkview_is_suppressible_test_customer( $arg ) ) {
+			return false;
+		}
+
 		// Non-order-scoped topics (`customer.*`, `product.*`, `coupon.*`):
 		// $arg is NOT an order ID, so the meta-based check above doesn't
 		// apply. But these CAN fire during a CheckView test — e.g. WC fires
@@ -1460,10 +1564,7 @@ class Checkview_Woo_Automated_Testing {
 		// CheckView test with active suppression, drop the delivery.
 		// Otherwise pass through (real-customer customer/product/coupon
 		// events deliver normally — they don't have CHECKVIEW_TEST_ID defined).
-		if ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID && (
-			get_option( 'disable_webhooks_' . CHECKVIEW_TEST_ID ) === 'true'
-			|| get_option( 'disable_actions_' . CHECKVIEW_TEST_ID ) === 'true'
-		) ) {
+		if ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID && checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
 			return false;
 		}
 
@@ -1484,13 +1585,12 @@ class Checkview_Woo_Automated_Testing {
 	 *
 	 * Marker, NOT predicate: this matches the durable CheckView marker
 	 * (`payment_method = 'checkview'` or `payment_made_by = 'checkview'` meta)
-	 * rather than `checkview_is_suppressible_test_order()`. That predicate also
-	 * requires the per-test `disable_*_<uuid>` option, which
-	 * `checkview_complete_test()` deletes at the END of the test request —
-	 * long before an async REST poll (a separate, later request) arrives. The
-	 * marker is stamped at order creation (`checkview_stamp_order_meta`,
-	 * `woocommerce_new_order @ STAMP_PRIORITY`) and persists until the cleanup
-	 * cron deletes the order, so it is the only reliable signal at poll time.
+	 * rather than `checkview_is_suppressible_test_order()`, so lists hide every
+	 * test order, whatever the test's Disable Actions setting (unchanged since
+	 * 2.2.2). The marker is stamped at order creation
+	 * (`checkview_stamp_order_meta`, `woocommerce_new_order @ STAMP_PRIORITY`)
+	 * and persists until the cleanup cron deletes the order. Single-order
+	 * reads are handled by `checkview_hide_suppressed_test_order_from_rest`.
 	 *
 	 * Blast radius: only orders bearing the CheckView marker are ever
 	 * excluded — real customer orders never match. CheckView's own order reads
@@ -1532,6 +1632,19 @@ class Checkview_Woo_Automated_Testing {
 		foreach ( array( 'post__not_in', 'exclude' ) as $exclude_key ) {
 			$existing             = ( isset( $args[ $exclude_key ] ) && is_array( $args[ $exclude_key ] ) ) ? $args[ $exclude_key ] : array();
 			$args[ $exclude_key ] = array_values( array_unique( array_merge( $existing, $ids ) ) );
+		}
+
+		// `?include=<id>`: WP_Query ignores `post__not_in` once `post__in` is
+		// set, so drop the test ids from the include list itself. An include
+		// list left empty would mean "no restriction", so it becomes an id no
+		// order has (PHP_INT_MAX survives absint and array_filter, unlike 0),
+		// as the request asked only for test orders.
+		foreach ( array( 'post__in', 'include' ) as $include_key ) {
+			if ( empty( $args[ $include_key ] ) || ! is_array( $args[ $include_key ] ) ) {
+				continue;
+			}
+			$kept                 = array_values( array_diff( array_map( 'intval', $args[ $include_key ] ), $ids ) );
+			$args[ $include_key ] = $kept ? $kept : array( PHP_INT_MAX );
 		}
 
 		return $args;
@@ -1628,9 +1741,7 @@ class Checkview_Woo_Automated_Testing {
 		if ( get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
 			return;
 		}
-		$suppress = ( get_option( 'disable_actions_' . CHECKVIEW_TEST_ID ) === 'true' )
-				|| ( get_option( 'disable_webhooks_' . CHECKVIEW_TEST_ID ) === 'true' );
-		if ( ! $suppress ) {
+		if ( ! checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
 			return;
 		}
 
@@ -1745,8 +1856,10 @@ class Checkview_Woo_Automated_Testing {
 	 *
 	 * Per-order gating via `checkview_is_suppressible_test_order()` — same invariant
 	 * as the WooCommerce webhook filter: the order must carry a valid
-	 * `checkview_test_id` stamp AND its per-test `disable_*_<uuid>` option
-	 * must still be active. Real customer orders always fall through.
+	 * `checkview_test_id` stamp AND its test must have asked to hold back
+	 * integrations (per-test `disable_*_<uuid>` option still set, or the
+	 * order's `CheckView::META_SUPPRESS_INTEGRATIONS`). Real customer orders
+	 * always fall through.
 	 *
 	 * @since 2.3.0
 	 *
@@ -1855,10 +1968,7 @@ class Checkview_Woo_Automated_Testing {
 			return false;
 		}
 
-		$suppress = ( get_option( 'disable_actions_' . $test_id ) === 'true' )
-				|| ( get_option( 'disable_webhooks_' . $test_id ) === 'true' );
-
-		return $suppress ? $test_id : false;
+		return checkview_test_suppression_requested( $test_id ) ? $test_id : false;
 	}
 
 	/**
@@ -2005,8 +2115,8 @@ class Checkview_Woo_Automated_Testing {
 	 * `checkview_delete_test_customer()`, which refuses anyone a CheckView
 	 * test did not create.
 	 *
-	 * Before deleting the order we set a 3-day transient
-	 * `cv_deleted_test_order_<id>=1`, which is read by
+	 * Before deleting an order whose test asked to hold back integrations
+	 * we set a short transient `cv_deleted_test_order_<id>=1`, which is read by
 	 * `checkview_filter_webhooks` to suppress the resulting
 	 * `order.deleted` webhook — otherwise Shippo et al. receive a
 	 * deletion event for an order they never got `order.created` for
@@ -2041,13 +2151,17 @@ class Checkview_Woo_Automated_Testing {
 
 			// Mark this order as a CheckView-driven deletion so
 			// the WC webhook filter can suppress the resulting
-			// `order.deleted` event (the order is gone by then,
-			// so the filter has no other way to identify it).
-			// TTL is generous — WC's webhook retry schedule can
-			// extend to multiple days on a failing endpoint, and
-			// each retry re-runs `should_deliver`. Three days
-			// covers the published WC AS backoff schedule.
-			set_transient( 'cv_deleted_test_order_' . $order_id, 1, 3 * DAY_IN_SECONDS );
+			// `order.deleted` event (on HPOS the order is gone by
+			// then, so the filter has no other way to identify it).
+			// Only for orders whose test asked to hold back
+			// integrations, so a test with Disable Actions off
+			// still delivers it on every storage backend. The
+			// filter runs once, in this request; the TTL only has
+			// to outlast the delete.
+			$test_id = (string) $order_object->get_meta( CheckView::PARAM_TEST_ID );
+			if ( '' !== $test_id && $order_object->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) === $test_id ) {
+				set_transient( 'cv_deleted_test_order_' . $order_id, 1, HOUR_IN_SECONDS );
+			}
 
 			$order_object->delete( true );
 			$order_object = null;
@@ -2165,6 +2279,12 @@ class Checkview_Woo_Automated_Testing {
 			if ( $stamp ) {
 				if ( CHECKVIEW_TEST_ID === $stamp ) {
 					$this->parent_is_test_order[ (int) $order->get_id() ] = true;
+					// Stamped earlier without the suppression record (its
+					// request had no options yet): add it now, so it does not
+					// depend on the options outliving this request.
+					if ( CHECKVIEW_TEST_ID !== $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) && $this->checkview_stamp_suppression( $order ) ) {
+						$order->save();
+					}
 				}
 				return;
 			}
@@ -2180,6 +2300,7 @@ class Checkview_Woo_Automated_Testing {
 
 			$order->update_meta_data( 'payment_made_by', 'checkview' );
 			$order->update_meta_data( CheckView::PARAM_TEST_ID, CHECKVIEW_TEST_ID );
+			$this->checkview_stamp_suppression( $order );
 			// Before the save: hooks it fires may re-save this order's sub-orders.
 			$this->parent_is_test_order[ (int) $order->get_id() ] = true;
 			$order->save();
@@ -2245,8 +2366,223 @@ class Checkview_Woo_Automated_Testing {
 
 		$order->update_meta_data( 'payment_made_by', 'checkview' );
 		$order->update_meta_data( CheckView::PARAM_TEST_ID, CHECKVIEW_TEST_ID );
+		$this->checkview_stamp_suppression( $order );
 
 		Checkview_Admin_Logs::add( 'ip-logs', 'Stamped CheckView meta on new order (created via [' . $created_via . '], status [' . ( $order->get_status( 'edit' ) ? $order->get_status( 'edit' ) : 'pending' ) . ']) for test [' . CHECKVIEW_TEST_ID . '].' );
+	}
+
+	/**
+	 * Records on a test order, alongside its test id, that the test asked to
+	 * hold back integrations, so `checkview_is_suppressible_test_order()`
+	 * still suppresses the order's webhooks and integration syncs after the
+	 * per-test options are deleted. Without it, any later save of the order
+	 * by another request (a plugin's Action Scheduler job, WP-Cron) before
+	 * the order is deleted fired `order.updated` to every webhook
+	 * subscriber with the full order (a store's order-management system
+	 * imported a test order through its `order.updated` webhook).
+	 *
+	 * Recorded when the test's options are set, or when the order's parent
+	 * (a sub-order a marketplace or order-splitting plugin creates) already
+	 * carries the record for this test, so a sub-order made after the
+	 * options are gone inherits it.
+	 *
+	 * Called only for the test's own order, with the meta not yet saved; the
+	 * caller's write stores it.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param WC_Order $order Order stamped with `CHECKVIEW_TEST_ID`.
+	 * @return bool Whether the record was added.
+	 */
+	private function checkview_stamp_suppression( $order ) {
+		// Written even while the kill switch is on: the switch is checked
+		// where suppression is read, so turning it off restores suppression.
+		$requested = checkview_test_suppression_requested( CHECKVIEW_TEST_ID );
+
+		if ( ! $requested ) {
+			$parent_id = (int) $order->get_parent_id( 'edit' );
+			if ( $parent_id > 0 && $parent_id !== (int) $order->get_id() ) {
+				if ( ! isset( $this->parent_has_suppression[ $parent_id ] ) ) {
+					$parent = wc_get_order( $parent_id );
+
+					$this->parent_has_suppression[ $parent_id ] = $parent
+						&& CHECKVIEW_TEST_ID === $parent->get_meta( CheckView::PARAM_TEST_ID )
+						&& CHECKVIEW_TEST_ID === $parent->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS );
+				}
+				$requested = $this->parent_has_suppression[ $parent_id ];
+			}
+		}
+
+		if ( ! $requested ) {
+			return false;
+		}
+		$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID );
+
+		// The test's customer (account-required checkout), when it was
+		// stamped before the options were set and so has no record yet.
+		$customer_id = (int) $order->get_customer_id( 'edit' );
+		if ( $customer_id > 0 && CHECKVIEW_TEST_ID === get_user_meta( $customer_id, CheckView::META_TEST_USER, true ) ) {
+			add_user_meta( $customer_id, CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID, true );
+		}
+		return true;
+	}
+
+	/**
+	 * Copies a test order's stamp and suppression record onto a sub-order
+	 * created outside the test request (a background job), before the write,
+	 * so `woocommerce_new_order` and its `order.created` webhook already see
+	 * them.
+	 *
+	 * When the parent carries a valid test id (the proof the sub-order is a
+	 * test's), the stamp is copied; the record is copied too when the parent
+	 * has a matching `CheckView::META_SUPPRESS_INTEGRATIONS`. Also for an
+	 * existing order given that parent on this save, and for a sub-order a
+	 * plugin already copied the parent's test id onto. In that test's own
+	 * front-end request the test-mode stampers handle sub-orders instead.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param mixed $order Order object passed by WC.
+	 * @return void
+	 */
+	public function checkview_inherit_suppression_from_parent( $order ) {
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+		// A new order, or an existing one being given a parent on this save.
+		if ( $order->get_id() && ! array_key_exists( 'parent_id', (array) $order->get_changes() ) ) {
+			return;
+		}
+		$parent_id = (int) $order->get_parent_id( 'edit' );
+		if ( $parent_id <= 0 || $parent_id === (int) $order->get_id() ) {
+			return;
+		}
+
+		if ( ! isset( $this->parent_test_stamp[ $parent_id ] ) ) {
+			$parent  = wc_get_order( $parent_id );
+			$test_id = $parent ? (string) $parent->get_meta( CheckView::PARAM_TEST_ID ) : '';
+			if ( '' !== $test_id && ! checkview_is_valid_uuid( $test_id ) ) {
+				$test_id = '';
+			}
+
+			$this->parent_test_stamp[ $parent_id ] = array(
+				$test_id,
+				'' !== $test_id && $parent->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) === $test_id,
+			);
+		}
+
+		list( $test_id, $has_record ) = $this->parent_test_stamp[ $parent_id ];
+		if ( '' === $test_id ) {
+			return;
+		}
+		// That test's own front-end request: its test-mode stampers own the
+		// sub-order. Another test's request (concurrent runs on one site), or
+		// a request where they are not registered (admin-ajax), does not.
+		if ( $this->test_stampers_registered && defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID === $test_id ) {
+			return;
+		}
+
+		// A plugin may have copied the parent's meta onto the sub-order. Leave
+		// another test's stamp alone; complete this test's.
+		$child_test_id = (string) $order->get_meta( CheckView::PARAM_TEST_ID );
+		if ( '' !== $child_test_id && $child_test_id !== $test_id ) {
+			return;
+		}
+		$needs_stamp  = '' === $child_test_id;
+		$needs_record = $has_record && $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) !== $test_id;
+		if ( ! $needs_stamp && ! $needs_record ) {
+			return;
+		}
+
+		if ( $needs_stamp ) {
+			$order->update_meta_data( 'payment_made_by', 'checkview' );
+			$order->update_meta_data( CheckView::PARAM_TEST_ID, $test_id );
+		}
+		if ( $needs_record ) {
+			$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, $test_id );
+		}
+
+		$copied = $needs_stamp ? ( $needs_record ? 'stamp and suppression record' : 'stamp' ) : 'suppression record';
+		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView ' . $copied . ' from test order [' . $parent_id . '] to sub-order for test [' . $test_id . '].' );
+	}
+
+	/**
+	 * Whether a hook passes an order (id or object) as its first argument, so
+	 * an `action.<hook>` webhook's payload is that order.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param string $hook Hook name.
+	 * @return bool
+	 */
+	private function checkview_is_order_action_hook( $hook ) {
+		$hooks = array(
+			'woocommerce_new_order',
+			'woocommerce_update_order',
+			'woocommerce_payment_complete',
+			'woocommerce_checkout_order_processed',
+			'woocommerce_store_api_checkout_order_processed',
+			'woocommerce_thankyou',
+			'woocommerce_order_refunded',
+			'woocommerce_order_partially_refunded',
+			'woocommerce_order_fully_refunded',
+			'woocommerce_pre_payment_complete',
+			'woocommerce_cancelled_order',
+			'woocommerce_order_edit_status',
+			'woocommerce_saved_order_items',
+			'woocommerce_before_delete_order',
+			'woocommerce_delete_order',
+			'woocommerce_trash_order',
+		);
+		if ( in_array( $hook, $hooks, true ) ) {
+			return true;
+		}
+
+		// The status hooks (order_status_changed, one per status) and the
+		// admin order actions (woocommerce_order_action_<action>).
+		return 1 === preg_match( '/^woocommerce_order_(status|action)_[a-z0-9_-]+$/', $hook );
+	}
+
+	/**
+	 * Answers 404 to a WooCommerce REST read of a single test order whose
+	 * test asked to hold back integrations (`GET /wc/v{1,2,3}/orders/<id>`
+	 * and its notes and refunds),
+	 * with the same error WooCommerce gives for an unknown order. Lists are
+	 * filtered by `checkview_exclude_test_orders_from_rest`. CheckView's own
+	 * reads use the `checkview/v1` namespace and are not affected.
+	 * WooCommerce builds `order.*` webhook payloads through the same route
+	 * (as the webhook's owner), so each payload build costs one order lookup.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param mixed           $result  Response to send instead of dispatching, or null.
+	 * @param WP_REST_Server  $server  Server instance (unused).
+	 * @param WP_REST_Request $request Request.
+	 * @return mixed
+	 */
+	public function checkview_hide_suppressed_test_order_from_rest( $result, $server, $request ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundInExtendedClassBeforeLastUsed -- Hook signature.
+		if ( null !== $result || ! $request instanceof WP_REST_Request ) {
+			return $result;
+		}
+		if ( ! in_array( $request->get_method(), array( 'GET', 'HEAD' ), true ) ) {
+			return $result;
+		}
+		// The order and its sub-resources (notes, refunds). Case-insensitive,
+		// as WP_REST_Server::dispatch() matches routes.
+		if ( ! preg_match( '#^/wc/v[123]/orders/(\d+)(?:/.*)?$#i', (string) $request->get_route(), $matches ) ) {
+			return $result;
+		}
+		// Runs before the route's permission check: leave anonymous requests
+		// to WooCommerce's own 401, so they cannot probe for test orders.
+		// Integrations authenticate (consumer key) before dispatch.
+		if ( ! get_current_user_id() ) {
+			return $result;
+		}
+		if ( ! function_exists( 'wc_get_order' ) || ! checkview_is_suppressible_test_order( (int) $matches[1] ) ) {
+			return $result;
+		}
+
+		return new WP_Error( 'woocommerce_rest_shop_order_invalid_id', __( 'Invalid ID.', 'woocommerce' ), array( 'status' => 404 ) ); // phpcs:ignore WordPress.WP.I18n.TextDomainMismatch -- WooCommerce's own message.
 	}
 
 	/**
@@ -2350,6 +2686,14 @@ class Checkview_Woo_Automated_Testing {
 
 		if ( add_user_meta( $customer_id, CheckView::META_TEST_USER, CHECKVIEW_TEST_ID, true ) ) {
 			Checkview_Admin_Logs::add( 'ip-logs', 'Stamped CheckView test id on customer [' . $customer_id . '] for test [' . CHECKVIEW_TEST_ID . '].' );
+		}
+
+		// Keeps the customer's `customer.*` webhooks held back after the
+		// per-test options are gone (`checkview_is_suppressible_test_customer`).
+		// Only on this test's own customer; unique, so a repeat is a no-op.
+		if ( CHECKVIEW_TEST_ID === get_user_meta( $customer_id, CheckView::META_TEST_USER, true )
+			&& checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
+			add_user_meta( $customer_id, CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID, true );
 		}
 	}
 

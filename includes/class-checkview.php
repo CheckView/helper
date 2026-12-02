@@ -77,6 +77,14 @@ class CheckView {
 	const META_TEST_USER = '_checkview_test_user';
 
 	/**
+	 * Order meta key stamped on a test order when its test asked to hold back
+	 * integrations (`disable_webhooks` / `disable_actions`); holds the test id.
+	 * Outlives the per-test options, which are deleted when the request that
+	 * placed the order ends, so a later save of the order is still suppressed.
+	 */
+	const META_SUPPRESS_INTEGRATIONS = '_checkview_suppress_integrations';
+
+	/**
 	 * Determine if the `CHECKVIEW_DEV` constant is truthy.
 	 *
 	 * @return bool
