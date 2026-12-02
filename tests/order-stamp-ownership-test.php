@@ -368,6 +368,7 @@ $other_child  = new CV_T_Order( array( 'created_via' => 'dokan', 'parent_id' => 
 $other_child->save();
 cv_t_check( "a sub-order of another test's order is NOT stamped by this test", TEST_UUID !== cv_t_stamp_of( $other_child->get_id() ) );
 cv_t_check( "it carries its parent's test id instead (copied by the always-on hook)", OTHER_UUID === cv_t_stamp_of( $other_child->get_id() ) );
+cv_t_check( "it gets no suppression record from this test's options", null === ( $GLOBALS['cv_t_db'][ $other_child->get_id() ]['meta']['_checkview_suppress_integrations'] ?? null ) );
 
 // A plugin re-saves the bot's new order from inside woocommerce_new_order.
 cv_t_case();

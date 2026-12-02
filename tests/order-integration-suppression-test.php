@@ -484,6 +484,7 @@ cv_t_check( 'an order stamped without options has no record yet', null === cv_t_
 cv_t_test_started( TEST_UUID );
 wc_get_order( $early_id )->save();
 cv_t_check( 'its next save in the test request adds the record', TEST_UUID === cv_t_meta( $early_id, '_checkview_suppress_integrations' ) );
+cv_t_check( 'no order.updated from those saves was let through', ! in_array( true, $GLOBALS['cv_t_update_delivers'][ $early_id ], true ) );
 cv_t_check( 'and keeps the original test id', TEST_UUID === cv_t_meta( $early_id, 'checkview_test_id' ) );
 
 /* ---- In the test's own request, after the options are gone, a sub-order
