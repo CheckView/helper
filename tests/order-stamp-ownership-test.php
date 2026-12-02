@@ -170,7 +170,12 @@ function WC() {
 /* ---- Code under test ---------------------------------------------------- */
 
 class CheckView {
-	const PARAM_TEST_ID = 'checkview_test_id';
+	const PARAM_TEST_ID              = 'checkview_test_id';
+	const META_SUPPRESS_INTEGRATIONS = '_checkview_suppress_integrations';
+}
+/** Suppression is covered by tests/order-integration-suppression-test.php. */
+function checkview_test_suppression_requested( $test_id ) {
+	return false;
 }
 require CHECKVIEW_INC_DIR . 'woocommercehelper/class-checkview-woo-automated-testing.php';
 

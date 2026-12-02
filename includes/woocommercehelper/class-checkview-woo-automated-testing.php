@@ -2180,6 +2180,7 @@ class Checkview_Woo_Automated_Testing {
 
 			$order->update_meta_data( 'payment_made_by', 'checkview' );
 			$order->update_meta_data( CheckView::PARAM_TEST_ID, CHECKVIEW_TEST_ID );
+			$this->checkview_stamp_suppression( $order );
 			// Before the save: hooks it fires may re-save this order's sub-orders.
 			$this->parent_is_test_order[ (int) $order->get_id() ] = true;
 			$order->save();
@@ -2245,8 +2246,34 @@ class Checkview_Woo_Automated_Testing {
 
 		$order->update_meta_data( 'payment_made_by', 'checkview' );
 		$order->update_meta_data( CheckView::PARAM_TEST_ID, CHECKVIEW_TEST_ID );
+		$this->checkview_stamp_suppression( $order );
 
 		Checkview_Admin_Logs::add( 'ip-logs', 'Stamped CheckView meta on new order (created via [' . $created_via . '], status [' . ( $order->get_status( 'edit' ) ? $order->get_status( 'edit' ) : 'pending' ) . ']) for test [' . CHECKVIEW_TEST_ID . '].' );
+	}
+
+	/**
+	 * Records on a test order, alongside its test id, that the test asked to
+	 * hold back integrations, so `checkview_is_suppressible_test_order()`
+	 * still suppresses the order's webhooks and integration syncs after the
+	 * per-test options are deleted. Without it, any later save of the order
+	 * by another request (a plugin's Action Scheduler job, WP-Cron) before
+	 * the order is deleted fired `order.updated` to every webhook
+	 * subscriber with the full order (a store's order-management system
+	 * imported a test order through its `order.updated` webhook).
+	 *
+	 * Called only while stamping the test's own order, with the meta not
+	 * yet saved; the caller's write stores it.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param WC_Order $order Order being stamped with `CHECKVIEW_TEST_ID`.
+	 * @return void
+	 */
+	private function checkview_stamp_suppression( $order ) {
+		if ( ! checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
+			return;
+		}
+		$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID );
 	}
 
 	/**

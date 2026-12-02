@@ -365,6 +365,30 @@ if ( ! function_exists( 'checkview_complete_test' ) ) {
 	}
 }
 
+if ( ! function_exists( 'checkview_test_suppression_requested' ) ) {
+	/**
+	 * Whether a test's per-test options ask to hold back integrations
+	 * (`disable_webhooks_<uuid>` or `disable_actions_<uuid>` set to `'true'`).
+	 *
+	 * Only true while the test is live: `checkview_complete_test()` deletes
+	 * the options. Test orders keep the answer in
+	 * `CheckView::META_SUPPRESS_INTEGRATIONS`.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param string $test_id Test id.
+	 * @return bool
+	 */
+	function checkview_test_suppression_requested( $test_id ) {
+		if ( ! $test_id ) {
+			return false;
+		}
+
+		return get_option( 'disable_webhooks_' . $test_id ) === 'true'
+			|| get_option( 'disable_actions_' . $test_id ) === 'true';
+	}
+}
+
 if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 	/**
 	 * Determines whether webhooks/actions on a WooCommerce order should be
@@ -374,10 +398,15 @@ if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 	 *   (1) the order has a valid `checkview_test_id` UUID meta (set by
 	 *       `checkview_stamp_order_meta` at order creation time when
 	 *       `CHECKVIEW_TEST_ID` was defined), AND
-	 *   (2) a per-test option (`disable_webhooks_<uuid>` or
-	 *       `disable_actions_<uuid>`) is still set to `'true'` (test is still
-	 *       active in our system; cleanup happens at request end via
-	 *       `checkview_complete_test`).
+	 *   (2) the test asked to hold back integrations: either a per-test
+	 *       option (`disable_webhooks_<uuid>` or `disable_actions_<uuid>`) is
+	 *       still `'true'`, or the order carries
+	 *       `CheckView::META_SUPPRESS_INTEGRATIONS` with the same test id.
+	 *       The options only live until the request that placed the order
+	 *       ends (`checkview_complete_test`); the order meta, stamped with the
+	 *       test id while they were set, covers later saves of the order by
+	 *       other requests (another plugin's background job, WP-Cron) until
+	 *       the order is deleted.
 	 *
 	 * Either condition missing → fall through, deliver the webhook / fire the
 	 * action. Default-on safety, not default-off.
@@ -426,11 +455,13 @@ if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 			return false;
 		}
 
-		// Invariant 2: per-test option still active (either flag triggers
-		// suppression — matches the SaaS-side single-toggle design where one
-		// flag sends both query params and both options get set).
-		$suppress = ( get_option( 'disable_webhooks_' . $test_id ) === 'true' )
-				|| ( get_option( 'disable_actions_' . $test_id ) === 'true' );
+		// Invariant 2: the test asked for suppression. The per-test options
+		// (either flag triggers suppression — matches the SaaS-side
+		// single-toggle design where one flag sends both query params and
+		// both options get set) are gone once the order-placing request
+		// ends; the order meta keeps the answer for later saves.
+		$suppress = checkview_test_suppression_requested( $test_id )
+				|| $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) === $test_id;
 
 		$order_id = (int) $order->get_id();
 
