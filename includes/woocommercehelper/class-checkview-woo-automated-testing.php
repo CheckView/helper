@@ -2502,7 +2502,8 @@ class Checkview_Woo_Automated_Testing {
 			$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, $test_id );
 		}
 
-		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView ' . ( $needs_stamp ? 'stamp' : 'suppression record' ) . ' from test order [' . $parent_id . '] to sub-order for test [' . $test_id . '].' );
+		$copied = $needs_stamp ? ( $needs_record ? 'stamp and suppression record' : 'stamp' ) : 'suppression record';
+		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView ' . $copied . ' from test order [' . $parent_id . '] to sub-order for test [' . $test_id . '].' );
 	}
 
 	/**
@@ -2549,6 +2550,8 @@ class Checkview_Woo_Automated_Testing {
 	 * with the same error WooCommerce gives for an unknown order. Lists are
 	 * filtered by `checkview_exclude_test_orders_from_rest`. CheckView's own
 	 * reads use the `checkview/v1` namespace and are not affected.
+	 * WooCommerce builds `order.*` webhook payloads through the same route
+	 * (as the webhook's owner), so each payload build costs one order lookup.
 	 *
 	 * @since 2.6.5
 	 *
@@ -2567,6 +2570,12 @@ class Checkview_Woo_Automated_Testing {
 		// The order and its sub-resources (notes, refunds). Case-insensitive,
 		// as WP_REST_Server::dispatch() matches routes.
 		if ( ! preg_match( '#^/wc/v[123]/orders/(\d+)(?:/.*)?$#i', (string) $request->get_route(), $matches ) ) {
+			return $result;
+		}
+		// Runs before the route's permission check: leave anonymous requests
+		// to WooCommerce's own 401, so they cannot probe for test orders.
+		// Integrations authenticate (consumer key) before dispatch.
+		if ( ! get_current_user_id() ) {
 			return $result;
 		}
 		if ( ! function_exists( 'wc_get_order' ) || ! checkview_is_suppressible_test_order( (int) $matches[1] ) ) {
@@ -2677,12 +2686,14 @@ class Checkview_Woo_Automated_Testing {
 
 		if ( add_user_meta( $customer_id, CheckView::META_TEST_USER, CHECKVIEW_TEST_ID, true ) ) {
 			Checkview_Admin_Logs::add( 'ip-logs', 'Stamped CheckView test id on customer [' . $customer_id . '] for test [' . CHECKVIEW_TEST_ID . '].' );
+		}
 
-			// Keeps the customer's `customer.*` webhooks held back after the
-			// per-test options are gone (`checkview_is_suppressible_test_customer`).
-			if ( checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
-				add_user_meta( $customer_id, CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID, true );
-			}
+		// Keeps the customer's `customer.*` webhooks held back after the
+		// per-test options are gone (`checkview_is_suppressible_test_customer`).
+		// Only on this test's own customer; unique, so a repeat is a no-op.
+		if ( CHECKVIEW_TEST_ID === get_user_meta( $customer_id, CheckView::META_TEST_USER, true )
+			&& checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
+			add_user_meta( $customer_id, CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID, true );
 		}
 	}
 

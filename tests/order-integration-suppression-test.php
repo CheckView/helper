@@ -118,6 +118,23 @@ $GLOBALS['cv_t_db']      = array();
 $GLOBALS['cv_t_next_id'] = 100;
 
 class WC_Order {}
+class WC_Order_Refund {
+	public $parent_id;
+	public function __construct( $parent_id ) {
+		$this->parent_id = $parent_id;
+	}
+	public function get_parent_id() {
+		return $this->parent_id;
+	}
+	public function get_meta( $key ) {
+		return '';
+	}
+}
+$GLOBALS['cv_t_refunds'] = array();
+$GLOBALS['cv_t_user_id'] = 1;
+function get_current_user_id() {
+	return $GLOBALS['cv_t_user_id'];
+}
 
 /**
  * Enough of WC_Order for the stamper and the suppression check. save() runs
@@ -223,6 +240,9 @@ function wc_get_orders( $query ) {
 	return $ids;
 }
 function wc_get_order( $id ) {
+	if ( isset( $GLOBALS['cv_t_refunds'][ $id ] ) ) {
+		return new WC_Order_Refund( $GLOBALS['cv_t_refunds'][ $id ] );
+	}
 	if ( ! isset( $GLOBALS['cv_t_db'][ $id ] ) ) {
 		return false;
 	}
@@ -340,6 +360,8 @@ $no_stamp = ( new CV_T_Order( array( 'meta' => array( '_checkview_suppress_integ
 cv_t_check( 'a suppress flag without a test id does not suppress', false === checkview_is_suppressible_test_order( $no_stamp ) );
 
 /* ---- A sub-order a background job creates for a test order ------------ */
+// Runs before CHECKVIEW_TEST_ID is defined below: the only section that is a
+// true non-test request. Keep it above the define().
 
 $bg_parent = cv_t_existing( array( 'meta' => array( 'checkview_test_id' => TEST_UUID, 'payment_made_by' => 'checkview', '_checkview_suppress_integrations' => TEST_UUID ) ) );
 $bg_child  = ( new CV_T_Order( array( 'parent_id' => $bg_parent, 'payment_method' => 'stripe', 'billing_email' => 'vendor@example.com', 'created_via' => 'marketplace' ) ) )->save();
@@ -399,7 +421,16 @@ cv_t_check( 'action.woocommerce_order_status_completed is held back', false === 
 cv_t_check( 'action.woocommerce_payment_complete is held back', false === cv_t_delivers( 'action.woocommerce_payment_complete', (string) $order_id ) );
 cv_t_check( 'an action hook not known to pass an order delivers', true === cv_t_delivers( 'action.woocommerce_order_note_added', $order_id ) );
 cv_t_check( 'an order action for a real order delivers', true === cv_t_delivers( 'action.woocommerce_order_status_completed', $real_id ) );
-cv_t_check( 'GET /wc/v3/orders/<id> answers 404 for the test order', cv_t_get( '/wc/v3/orders/' . $order_id ) instanceof WP_Error && 404 === cv_t_get( '/wc/v3/orders/' . $order_id )->data['status'] );
+$cv_t_resp = cv_t_get( '/wc/v3/orders/' . $order_id );
+cv_t_check( 'GET /wc/v3/orders/<id> answers WooCommerce\'s 404 for the test order', $cv_t_resp instanceof WP_Error && 404 === $cv_t_resp->data['status'] && 'woocommerce_rest_shop_order_invalid_id' === $cv_t_resp->code );
+$GLOBALS['cv_t_user_id'] = 0;
+cv_t_check( 'an anonymous GET is left to WooCommerce\'s own permission check', null === cv_t_get( '/wc/v3/orders/' . $order_id ) );
+$GLOBALS['cv_t_user_id'] = 1;
+$GLOBALS['cv_t_refunds'][9001] = $order_id;
+cv_t_check( 'order.updated passing a refund of the test order is held back', false === cv_t_delivers( 'order.updated', 9001 ) );
+$GLOBALS['cv_t_refunds'][9002] = $real_id;
+cv_t_check( 'order.updated passing a refund of a real order delivers', true === cv_t_delivers( 'order.updated', 9002 ) );
+cv_t_check( 'subscription.updated for the test order is held back', false === cv_t_delivers( 'subscription.updated', $order_id ) );
 cv_t_check( 'GET /wc/v2/orders/<id>/ is covered too', cv_t_get( '/wc/v2/orders/' . $order_id . '/' ) instanceof WP_Error );
 cv_t_check( 'GET of a real order dispatches normally', null === cv_t_get( '/wc/v3/orders/' . $real_id ) );
 cv_t_check( 'a write to the test order dispatches normally', null === cv_t_get( '/wc/v3/orders/' . $order_id, 'PUT' ) );
@@ -415,8 +446,8 @@ $cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( arra
 cv_t_check( '?include= drops the test order and keeps the real one', array( $real_id ) === $cv_t_list['post__in'] );
 $cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array( 'include' => array( $order_id ) ), null );
 cv_t_check( '?include= of only test orders matches nothing', array( PHP_INT_MAX ) === $cv_t_list['include'] );
-$cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array(), null );
-cv_t_check( 'a list without include gets no include restriction', ! isset( $cv_t_list['post__in'] ) && ! isset( $cv_t_list['include'] ) );
+$cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array( 'post__in' => array() ), null );
+cv_t_check( 'a list with an empty include gets no include restriction', array() === $cv_t_list['post__in'] );
 
 $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
 cv_t_check( 'the kill switch still turns suppression off', true === cv_t_delivers( 'order.updated', $order_id ) );

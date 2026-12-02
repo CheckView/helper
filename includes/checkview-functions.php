@@ -496,6 +496,15 @@ if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 			return false;
 		}
 
+		// A refund (some refund hooks pass its id) is never stamped; the
+		// order it belongs to is.
+		if ( class_exists( 'WC_Order_Refund' ) && $order instanceof WC_Order_Refund ) {
+			$order = wc_get_order( $order->get_parent_id() );
+			if ( ! is_object( $order ) || ! method_exists( $order, 'get_meta' ) ) {
+				return false;
+			}
+		}
+
 		// Invariant 1: order has a valid checkview_test_id UUID meta.
 		$test_id = $order->get_meta( CheckView::PARAM_TEST_ID );
 		if ( ! $test_id || ! checkview_is_valid_uuid( $test_id ) ) {
