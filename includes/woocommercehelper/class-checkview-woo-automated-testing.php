@@ -1466,11 +1466,15 @@ class Checkview_Woo_Automated_Testing {
 		// looks up. Only hooks known to pass an order (id or object) first
 		// are matched, because on HPOS stores an order id can equal an
 		// unrelated post or comment id.
-		if ( 0 === strpos( (string) $topic, 'action.' ) && $this->checkview_is_order_action_hook( substr( (string) $topic, 7 ) ) ) {
+		// Falls through otherwise, so the live-test gate at the end still
+		// holds back every `action.*` topic during the test request.
+		// WooCommerce subscribes to the second segment of the topic, even
+		// when the topic has a suffix (`action.<hook>.<suffix>`).
+		$topic_parts = explode( '.', (string) $topic );
+		if ( 'action' === $topic_parts[0] && isset( $topic_parts[1] ) && $this->checkview_is_order_action_hook( $topic_parts[1] ) ) {
 			if ( ! empty( $arg ) && checkview_is_suppressible_test_order( $arg ) ) {
 				return false;
 			}
-			return $should_deliver;
 		}
 
 		// Order-scoped topics: `order.*`, `subscription.*`. $arg is an order
@@ -1503,11 +1507,10 @@ class Checkview_Woo_Automated_Testing {
 			// branch the suppression check above falls through and the
 			// deletion event reaches Shippo et al. for an order they never
 			// got an `order.created` for (we suppressed that earlier).
-			// `checkview_delete_orders` sets a 3-day transient before
-			// deleting each of OUR test orders; if that transient is present,
-			// the deletion was driven by us and should be suppressed
-			// downstream (TTL covers WC's webhook-retry backoff which can
-			// extend to multiple days on a failing endpoint).
+			// `checkview_delete_orders` sets a short transient before
+			// deleting each of OUR test orders whose test asked to hold back
+			// integrations; if that transient is present, the deletion was
+			// driven by us and should be suppressed downstream.
 			//
 			// CRITICAL: scope this to the `order.deleted` topic specifically.
 			// Other order.* topics (created/updated) can also have `! $order`
@@ -1617,6 +1620,18 @@ class Checkview_Woo_Automated_Testing {
 		foreach ( array( 'post__not_in', 'exclude' ) as $exclude_key ) {
 			$existing             = ( isset( $args[ $exclude_key ] ) && is_array( $args[ $exclude_key ] ) ) ? $args[ $exclude_key ] : array();
 			$args[ $exclude_key ] = array_values( array_unique( array_merge( $existing, $ids ) ) );
+		}
+
+		// `?include=<id>`: WP_Query ignores `post__not_in` once `post__in` is
+		// set, so drop the test ids from the include list itself. An include
+		// list left empty would mean "no restriction", so it becomes [0]
+		// (matches nothing), as the request asked only for test orders.
+		foreach ( array( 'post__in', 'include' ) as $include_key ) {
+			if ( empty( $args[ $include_key ] ) || ! is_array( $args[ $include_key ] ) ) {
+				continue;
+			}
+			$kept                 = array_values( array_diff( array_map( 'intval', $args[ $include_key ] ), $ids ) );
+			$args[ $include_key ] = $kept ? $kept : array( 0 );
 		}
 
 		return $args;
@@ -2087,8 +2102,8 @@ class Checkview_Woo_Automated_Testing {
 	 * `checkview_delete_test_customer()`, which refuses anyone a CheckView
 	 * test did not create.
 	 *
-	 * Before deleting the order we set a 3-day transient
-	 * `cv_deleted_test_order_<id>=1`, which is read by
+	 * Before deleting an order whose test asked to hold back integrations
+	 * we set a short transient `cv_deleted_test_order_<id>=1`, which is read by
 	 * `checkview_filter_webhooks` to suppress the resulting
 	 * `order.deleted` webhook — otherwise Shippo et al. receive a
 	 * deletion event for an order they never got `order.created` for
@@ -2407,7 +2422,8 @@ class Checkview_Woo_Automated_Testing {
 	 *
 	 * Only when the parent carries a valid test id and a matching
 	 * `CheckView::META_SUPPRESS_INTEGRATIONS` record: the parent's stamp is
-	 * the proof the sub-order is a test's. In a test request the test-mode
+	 * the proof the sub-order is a test's. Also for an existing order given
+	 * that parent on this save. In that test's own request the test-mode
 	 * stampers handle sub-orders instead.
 	 *
 	 * @since 2.6.5
@@ -2416,14 +2432,15 @@ class Checkview_Woo_Automated_Testing {
 	 * @return void
 	 */
 	public function checkview_inherit_suppression_from_parent( $order ) {
-		if ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID ) {
+		if ( ! $order instanceof WC_Order ) {
 			return;
 		}
-		if ( ! $order instanceof WC_Order || $order->get_id() ) {
+		// A new order, or an existing one being given a parent on this save.
+		if ( $order->get_id() && ! array_key_exists( 'parent_id', (array) $order->get_changes() ) ) {
 			return;
 		}
 		$parent_id = (int) $order->get_parent_id( 'edit' );
-		if ( $parent_id <= 0 || $order->get_meta( CheckView::PARAM_TEST_ID ) ) {
+		if ( $parent_id <= 0 || $parent_id === (int) $order->get_id() || $order->get_meta( CheckView::PARAM_TEST_ID ) ) {
 			return;
 		}
 
@@ -2438,6 +2455,11 @@ class Checkview_Woo_Automated_Testing {
 
 		$test_id = $this->parent_suppressed_test_id[ $parent_id ];
 		if ( '' === $test_id ) {
+			return;
+		}
+		// The test's own request: its test-mode stampers own the sub-order.
+		// Another test's request (concurrent runs on one site) does not.
+		if ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID === $test_id ) {
 			return;
 		}
 
@@ -2498,7 +2520,8 @@ class Checkview_Woo_Automated_Testing {
 		if ( ! in_array( $request->get_method(), array( 'GET', 'HEAD' ), true ) ) {
 			return $result;
 		}
-		if ( ! preg_match( '#^/wc/v[123]/orders/(\d+)/?$#', (string) $request->get_route(), $matches ) ) {
+		// Case-insensitive, as WP_REST_Server::dispatch() matches routes.
+		if ( ! preg_match( '#^/wc/v[123]/orders/(\d+)/?$#i', (string) $request->get_route(), $matches ) ) {
 			return $result;
 		}
 		if ( ! function_exists( 'wc_get_order' ) || ! checkview_is_suppressible_test_order( (int) $matches[1] ) ) {

@@ -417,6 +417,9 @@ $GLOBALS['cv_t_db'][ $gap_parent ]['meta']['checkview_test_id'] = TEST_UUID;
 wc_get_order( $gap_parent )->save();
 wc_get_order( $gap_child )->save();
 cv_t_check( 'a sub-order is stamped once its parent turns out to carry this test id (first-wins path)', TEST_UUID === cv_t_stamp_of( $gap_child ) );
+// With the options on, the parent's save adds the suppression record in one
+// extra write (late addition), without recursing; with them off, no extra write.
+cv_t_check( 'the first-wins parent save adds at most one helper write', ( '1' === getenv( 'CV_T_OPTIONS_ON' ) ? 2 : 1 ) === $GLOBALS['cv_t_writes'][ $gap_parent ] );
 
 /* ---- First wins --------------------------------------------------------- */
 

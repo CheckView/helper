@@ -139,6 +139,14 @@ class CV_T_Order extends WC_Order {
 			'meta'           => array(),
 		);
 	}
+	public $changes = array();
+	public function get_changes() {
+		return $this->changes;
+	}
+	public function set_parent_id( $id ) {
+		$this->data['parent_id']    = $id;
+		$this->changes['parent_id'] = $id;
+	}
 	public function get_customer_id( $context = 'view' ) {
 		return $this->data['customer_id'];
 	}
@@ -172,15 +180,15 @@ class CV_T_Order extends WC_Order {
 	}
 	public function save() {
 		$woo = $GLOBALS['cv_t_woo'];
-		// A request that is not the test's (a background job): CHECKVIEW_TEST_ID
-		// is not defined there, so no stamper runs.
+		// cv_t_other_request: a request that is not a CheckView test (a
+		// background job). In production CHECKVIEW_TEST_ID is undefined there
+		// and the test-mode stampers are not registered; the stub cannot
+		// undefine the constant, so it skips the test-mode hooks instead. The
+		// always-on hook still runs (and still sees the constant).
 		$in_test = defined( 'CHECKVIEW_TEST_ID' ) && empty( $GLOBALS['cv_t_other_request'] );
 		// woocommerce_before_order_object_save: the always-on hook, then the test-mode one.
-		if ( ! $in_test ) {
-			if ( ! defined( 'CHECKVIEW_TEST_ID' ) ) {
-				$woo->checkview_inherit_suppression_from_parent( $this );
-			}
-		} else {
+		$woo->checkview_inherit_suppression_from_parent( $this );
+		if ( $in_test ) {
 			$woo->checkview_stamp_new_order_object( $this );
 		}
 		$is_new = ! $this->id;
@@ -188,10 +196,12 @@ class CV_T_Order extends WC_Order {
 			$this->id = $GLOBALS['cv_t_next_id']++;
 		}
 		$GLOBALS['cv_t_db'][ $this->id ] = $this->data;
+		$this->changes                   = array();
 		// woocommerce_update_order (an order.updated hook) fires inside the
 		// data store's update, before woocommerce_after_order_object_save.
 		if ( ! $is_new ) {
 			$GLOBALS['cv_t_update_delivers'][ $this->id ][] = $woo->checkview_filter_webhooks( true, new CV_T_Webhook( 'order.updated' ), $this->id );
+			$GLOBALS['cv_t_action_delivers'][ $this->id ][] = $woo->checkview_filter_webhooks( true, new CV_T_Webhook( 'action.woocommerce_update_order' ), $this->id );
 		}
 		if ( $in_test ) {
 			if ( $is_new ) {
@@ -201,6 +211,16 @@ class CV_T_Order extends WC_Order {
 		}
 		return $this->id;
 	}
+}
+/** Ids of orders carrying the CheckView marker (the list guard's two queries). */
+function wc_get_orders( $query ) {
+	$ids = array();
+	foreach ( $GLOBALS['cv_t_db'] as $id => $row ) {
+		if ( ( $row['meta']['payment_made_by'] ?? '' ) === 'checkview' || 'checkview' === $row['payment_method'] ) {
+			$ids[] = $id;
+		}
+	}
+	return $ids;
 }
 function wc_get_order( $id ) {
 	if ( ! isset( $GLOBALS['cv_t_db'][ $id ] ) ) {
@@ -373,6 +393,14 @@ cv_t_check( 'GET /wc/v2/orders/<id>/ is covered too', cv_t_get( '/wc/v2/orders/'
 cv_t_check( 'GET of a real order dispatches normally', null === cv_t_get( '/wc/v3/orders/' . $real_id ) );
 cv_t_check( 'a write to the test order dispatches normally', null === cv_t_get( '/wc/v3/orders/' . $order_id, 'PUT' ) );
 cv_t_check( 'an order\'s notes route dispatches normally', null === cv_t_get( '/wc/v3/orders/' . $order_id . '/notes' ) );
+cv_t_check( 'a case-variant route answers 404 too', cv_t_get( '/wc/v3/Orders/' . $order_id ) instanceof WP_Error );
+cv_t_check( 'an action topic with a suffix is held back', false === cv_t_delivers( 'action.woocommerce_payment_complete.v2', $order_id ) );
+$cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array( 'post__in' => array( $order_id, $real_id ) ), null );
+cv_t_check( '?include= drops the test order and keeps the real one', array( $real_id ) === $cv_t_list['post__in'] );
+$cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array( 'include' => array( $order_id ) ), null );
+cv_t_check( '?include= of only test orders matches nothing', array( 0 ) === $cv_t_list['include'] );
+$cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array(), null );
+cv_t_check( 'a list without include gets no include restriction', ! isset( $cv_t_list['post__in'] ) && ! isset( $cv_t_list['include'] ) );
 
 $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
 cv_t_check( 'the kill switch still turns suppression off', true === cv_t_delivers( 'order.updated', $order_id ) );
@@ -389,6 +417,7 @@ wc_get_order( $pending_id )->save();
 cv_t_check( 'the session\'s pending order is stamped on save', TEST_UUID === cv_t_meta( $pending_id, 'checkview_test_id' ) );
 cv_t_check( 'the session\'s pending order records the suppression', TEST_UUID === cv_t_meta( $pending_id, '_checkview_suppress_integrations' ) );
 cv_t_check( 'the order.updated fired by the stamping save itself is held back', false === $GLOBALS['cv_t_update_delivers'][ $pending_id ][0] );
+cv_t_check( 'the action.woocommerce_update_order fired by that save is held back', false === $GLOBALS['cv_t_action_delivers'][ $pending_id ][0] );
 cv_t_check( 'no order.updated for it was let through', ! in_array( true, $GLOBALS['cv_t_update_delivers'][ $pending_id ], true ) );
 cv_t_test_completed( TEST_UUID );
 WC()->session->data = array();
@@ -410,7 +439,8 @@ wc_get_order( $early_id )->save();
 cv_t_check( 'its next save in the test request adds the record', TEST_UUID === cv_t_meta( $early_id, '_checkview_suppress_integrations' ) );
 cv_t_check( 'and keeps the original test id', TEST_UUID === cv_t_meta( $early_id, 'checkview_test_id' ) );
 
-/* ---- A sub-order made after the options are gone inherits the record --- */
+/* ---- In the test's own request, after the options are gone, a sub-order
+        inherits the record through the stamper's parent fallback ---------- */
 
 $parent_id = ( new CV_T_Order() )->save();
 cv_t_test_completed( TEST_UUID );
@@ -422,6 +452,31 @@ cv_t_check( 'the sub-order\'s later order.updated is held back', false === cv_t_
 $plain_parent = ( new CV_T_Order() )->save(); // Options gone: stamped, no record.
 $plain_child  = ( new CV_T_Order( array( 'parent_id' => $plain_parent, 'payment_method' => 'stripe', 'billing_email' => 'vendor@example.com', 'created_via' => 'marketplace' ) ) )->save();
 cv_t_check( 'a sub-order of a parent without the record gets none', null === cv_t_meta( $plain_child, '_checkview_suppress_integrations' ) );
+
+/* ---- Another test's sub-orders, while this test's request runs -------- */
+
+$other_parent = cv_t_existing( array( 'meta' => array( 'checkview_test_id' => OTHER_UUID, 'payment_made_by' => 'checkview', '_checkview_suppress_integrations' => OTHER_UUID ) ) );
+$GLOBALS['cv_t_other_request'] = true; // A job for test B, inline in test A's request.
+$other_child = ( new CV_T_Order( array( 'parent_id' => $other_parent, 'payment_method' => 'stripe', 'billing_email' => 'vendor@example.com' ) ) )->save();
+$GLOBALS['cv_t_other_request'] = false;
+cv_t_check( 'another test\'s sub-order copies that test\'s id', OTHER_UUID === cv_t_meta( $other_child, 'checkview_test_id' ) );
+cv_t_check( 'another test\'s sub-order copies that test\'s record', OTHER_UUID === cv_t_meta( $other_child, '_checkview_suppress_integrations' ) );
+
+// An existing order given a test parent on a later save.
+$GLOBALS['cv_t_other_request'] = true;
+$reparent = cv_t_existing( array( 'payment_method' => 'stripe', 'billing_email' => 'vendor@example.com' ) );
+$cv_t_o   = wc_get_order( $reparent );
+$cv_t_o->set_parent_id( $other_parent );
+$cv_t_o->save();
+$GLOBALS['cv_t_other_request'] = false;
+cv_t_check( 'an order re-parented under a test order inherits its stamp', OTHER_UUID === cv_t_meta( $reparent, 'checkview_test_id' ) );
+cv_t_check( 'and its record', OTHER_UUID === cv_t_meta( $reparent, '_checkview_suppress_integrations' ) );
+
+$GLOBALS['cv_t_other_request'] = true;
+$untouched = cv_t_existing( array( 'parent_id' => $other_parent, 'payment_method' => 'stripe' ) );
+wc_get_order( $untouched )->save();
+$GLOBALS['cv_t_other_request'] = false;
+cv_t_check( 'an existing child saved without a parent change is left alone', null === cv_t_meta( $untouched, 'checkview_test_id' ) );
 
 /* ---- Customers a test creates (account-required checkout) -------------- */
 
