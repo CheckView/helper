@@ -350,7 +350,16 @@ cv_t_check( 'a background sub-order\'s order.created is held back', false === cv
 
 $bg_off_parent = cv_t_existing( array( 'meta' => array( 'checkview_test_id' => TEST_UUID, 'payment_made_by' => 'checkview' ) ) );
 $bg_off_child  = ( new CV_T_Order( array( 'parent_id' => $bg_off_parent, 'payment_method' => 'stripe' ) ) )->save();
-cv_t_check( 'a sub-order of a test order without the record copies nothing', null === cv_t_meta( $bg_off_child, 'checkview_test_id' ) );
+cv_t_check( 'a sub-order of a Disable Actions off test order copies the stamp', TEST_UUID === cv_t_meta( $bg_off_child, 'checkview_test_id' ) );
+cv_t_check( 'but no record', null === cv_t_meta( $bg_off_child, '_checkview_suppress_integrations' ) );
+cv_t_check( 'and its order.created delivers', true === cv_t_delivers( 'order.created', $bg_off_child ) );
+
+// A plugin copied the parent's meta (test id, no record) onto the sub-order.
+$bg_cloned = ( new CV_T_Order( array( 'parent_id' => $bg_parent, 'payment_method' => 'stripe', 'meta' => array( 'checkview_test_id' => TEST_UUID, 'payment_made_by' => 'checkview' ) ) ) )->save();
+cv_t_check( 'a sub-order carrying the parent\'s test id gets the record', TEST_UUID === cv_t_meta( $bg_cloned, '_checkview_suppress_integrations' ) );
+cv_t_check( 'its order.created is held back', false === cv_t_delivers( 'order.created', $bg_cloned ) );
+$bg_foreign = ( new CV_T_Order( array( 'parent_id' => $bg_parent, 'payment_method' => 'stripe', 'meta' => array( 'checkview_test_id' => OTHER_UUID ) ) ) )->save();
+cv_t_check( 'a sub-order carrying another test\'s id is left alone', null === cv_t_meta( $bg_foreign, '_checkview_suppress_integrations' ) && OTHER_UUID === cv_t_meta( $bg_foreign, 'checkview_test_id' ) );
 
 $bg_real_child = ( new CV_T_Order( array( 'parent_id' => $plain, 'payment_method' => 'stripe' ) ) )->save();
 cv_t_check( 'a sub-order of a real order copies nothing', null === cv_t_meta( $bg_real_child, 'checkview_test_id' ) );
@@ -358,6 +367,8 @@ cv_t_check( 'a sub-order of a real order copies nothing', null === cv_t_meta( $b
 /* ---- Disable Actions on: the order keeps suppression after the test ----- */
 
 define( 'CHECKVIEW_TEST_ID', TEST_UUID );
+// A Woo checkout test's front-end request registers the test-mode stampers.
+( new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' ) )->setValue( $GLOBALS['cv_t_woo'], true );
 
 cv_t_test_started( TEST_UUID );
 $order_id = ( new CV_T_Order() )->save();
@@ -392,13 +403,18 @@ cv_t_check( 'GET /wc/v3/orders/<id> answers 404 for the test order', cv_t_get( '
 cv_t_check( 'GET /wc/v2/orders/<id>/ is covered too', cv_t_get( '/wc/v2/orders/' . $order_id . '/' ) instanceof WP_Error );
 cv_t_check( 'GET of a real order dispatches normally', null === cv_t_get( '/wc/v3/orders/' . $real_id ) );
 cv_t_check( 'a write to the test order dispatches normally', null === cv_t_get( '/wc/v3/orders/' . $order_id, 'PUT' ) );
-cv_t_check( 'an order\'s notes route dispatches normally', null === cv_t_get( '/wc/v3/orders/' . $order_id . '/notes' ) );
+cv_t_check( 'the test order\'s notes answer 404', cv_t_get( '/wc/v3/orders/' . $order_id . '/notes' ) instanceof WP_Error );
+cv_t_check( 'a real order\'s refunds dispatch normally', null === cv_t_get( '/wc/v3/orders/' . $real_id . '/refunds' ) );
+cv_t_check( 'an action on any hook passing the test order object is held back', false === cv_t_delivers( 'action.some_plugin_order_hook', wc_get_order( $order_id ) ) );
+cv_t_check( 'an action passing a real order object delivers', true === cv_t_delivers( 'action.some_plugin_order_hook', wc_get_order( $real_id ) ) );
+cv_t_check( 'action.woocommerce_before_delete_order is held back', false === cv_t_delivers( 'action.woocommerce_before_delete_order', $order_id ) );
+cv_t_check( 'action.woocommerce_order_action_send_invoice is held back', false === cv_t_delivers( 'action.woocommerce_order_action_send_invoice', $order_id ) );
 cv_t_check( 'a case-variant route answers 404 too', cv_t_get( '/wc/v3/Orders/' . $order_id ) instanceof WP_Error );
 cv_t_check( 'an action topic with a suffix is held back', false === cv_t_delivers( 'action.woocommerce_payment_complete.v2', $order_id ) );
 $cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array( 'post__in' => array( $order_id, $real_id ) ), null );
 cv_t_check( '?include= drops the test order and keeps the real one', array( $real_id ) === $cv_t_list['post__in'] );
 $cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array( 'include' => array( $order_id ) ), null );
-cv_t_check( '?include= of only test orders matches nothing', array( 0 ) === $cv_t_list['include'] );
+cv_t_check( '?include= of only test orders matches nothing', array( PHP_INT_MAX ) === $cv_t_list['include'] );
 $cv_t_list = $GLOBALS['cv_t_woo']->checkview_exclude_test_orders_from_rest( array(), null );
 cv_t_check( 'a list without include gets no include restriction', ! isset( $cv_t_list['post__in'] ) && ! isset( $cv_t_list['include'] ) );
 
@@ -471,6 +487,17 @@ $cv_t_o->save();
 $GLOBALS['cv_t_other_request'] = false;
 cv_t_check( 'an order re-parented under a test order inherits its stamp', OTHER_UUID === cv_t_meta( $reparent, 'checkview_test_id' ) );
 cv_t_check( 'and its record', OTHER_UUID === cv_t_meta( $reparent, '_checkview_suppress_integrations' ) );
+
+// This test's own sub-order in a test request where the test-mode stampers
+// are not registered (admin-ajax): the always-on hook stamps it.
+$cv_t_prop = new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' );
+$cv_t_prop->setValue( $GLOBALS['cv_t_woo'], false );
+$own_parent = cv_t_existing( array( 'meta' => array( 'checkview_test_id' => TEST_UUID, 'payment_made_by' => 'checkview', '_checkview_suppress_integrations' => TEST_UUID ) ) );
+$GLOBALS['cv_t_other_request'] = true;
+$ajax_child = ( new CV_T_Order( array( 'parent_id' => $own_parent, 'payment_method' => 'stripe' ) ) )->save();
+$GLOBALS['cv_t_other_request'] = false;
+$cv_t_prop->setValue( $GLOBALS['cv_t_woo'], true );
+cv_t_check( 'without the test-mode stampers, the test\'s own sub-order is stamped', TEST_UUID === cv_t_meta( $ajax_child, 'checkview_test_id' ) && TEST_UUID === cv_t_meta( $ajax_child, '_checkview_suppress_integrations' ) );
 
 $GLOBALS['cv_t_other_request'] = true;
 $untouched = cv_t_existing( array( 'parent_id' => $other_parent, 'payment_method' => 'stripe' ) );

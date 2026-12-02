@@ -99,14 +99,24 @@ class Checkview_Woo_Automated_Testing {
 
 	/**
 	 * Per-request memo for the always-on sub-order inheritance: parent order
-	 * id => the parent's test id when it carries a matching suppression
-	 * record, or '' when it does not.
+	 * id => array( test id or '', whether the parent carries a matching
+	 * suppression record ).
 	 *
 	 * @since 2.6.5
 	 *
-	 * @var array<int, string>
+	 * @var array<int, array{0: string, 1: bool}>
 	 */
-	private $parent_suppressed_test_id = array();
+	private $parent_test_stamp = array();
+
+	/**
+	 * Whether this request registered the test-mode order stampers
+	 * (`checkview_test_mode()`: a Woo checkout test, front end).
+	 *
+	 * @since 2.6.5
+	 *
+	 * @var bool
+	 */
+	private $test_stampers_registered = false;
 
 	/**
 	 * Constructor.
@@ -1284,6 +1294,7 @@ class Checkview_Woo_Automated_Testing {
 				self::STAMP_PRIORITY,
 				1
 			);
+			$this->test_stampers_registered = true;
 
 			$this->loader->add_action(
 				'woocommerce_order_status_changed',
@@ -1463,15 +1474,16 @@ class Checkview_Woo_Automated_Testing {
 
 		// Custom `action.<hook>` topics on order hooks: the payload is the
 		// hook's first argument, the order id, which the subscriber then
-		// looks up. Only hooks known to pass an order (id or object) first
-		// are matched, because on HPOS stores an order id can equal an
-		// unrelated post or comment id.
+		// looks up. An order object is always checked; an id only for hooks
+		// known to pass an order first, because on HPOS stores an order id
+		// can equal an unrelated post or comment id.
 		// Falls through otherwise, so the live-test gate at the end still
 		// holds back every `action.*` topic during the test request.
 		// WooCommerce subscribes to the second segment of the topic, even
 		// when the topic has a suffix (`action.<hook>.<suffix>`).
 		$topic_parts = explode( '.', (string) $topic );
-		if ( 'action' === $topic_parts[0] && isset( $topic_parts[1] ) && $this->checkview_is_order_action_hook( $topic_parts[1] ) ) {
+		if ( 'action' === $topic_parts[0] && isset( $topic_parts[1] )
+			&& ( $arg instanceof WC_Order || $this->checkview_is_order_action_hook( $topic_parts[1] ) ) ) {
 			if ( ! empty( $arg ) && checkview_is_suppressible_test_order( $arg ) ) {
 				return false;
 			}
@@ -1624,14 +1636,15 @@ class Checkview_Woo_Automated_Testing {
 
 		// `?include=<id>`: WP_Query ignores `post__not_in` once `post__in` is
 		// set, so drop the test ids from the include list itself. An include
-		// list left empty would mean "no restriction", so it becomes [0]
-		// (matches nothing), as the request asked only for test orders.
+		// list left empty would mean "no restriction", so it becomes an id no
+		// order has (PHP_INT_MAX survives absint and array_filter, unlike 0),
+		// as the request asked only for test orders.
 		foreach ( array( 'post__in', 'include' ) as $include_key ) {
 			if ( empty( $args[ $include_key ] ) || ! is_array( $args[ $include_key ] ) ) {
 				continue;
 			}
 			$kept                 = array_values( array_diff( array_map( 'intval', $args[ $include_key ] ), $ids ) );
-			$args[ $include_key ] = $kept ? $kept : array( 0 );
+			$args[ $include_key ] = $kept ? $kept : array( PHP_INT_MAX );
 		}
 
 		return $args;
@@ -2415,16 +2428,17 @@ class Checkview_Woo_Automated_Testing {
 	}
 
 	/**
-	 * Copies a test order's stamp and suppression record onto a new sub-order
-	 * created outside the test request (a background job), before its first
-	 * write, so `woocommerce_new_order` and its `order.created` webhook
-	 * already see them.
+	 * Copies a test order's stamp and suppression record onto a sub-order
+	 * created outside the test request (a background job), before the write,
+	 * so `woocommerce_new_order` and its `order.created` webhook already see
+	 * them.
 	 *
-	 * Only when the parent carries a valid test id and a matching
-	 * `CheckView::META_SUPPRESS_INTEGRATIONS` record: the parent's stamp is
-	 * the proof the sub-order is a test's. Also for an existing order given
-	 * that parent on this save. In that test's own request the test-mode
-	 * stampers handle sub-orders instead.
+	 * When the parent carries a valid test id (the proof the sub-order is a
+	 * test's), the stamp is copied; the record is copied too when the parent
+	 * has a matching `CheckView::META_SUPPRESS_INTEGRATIONS`. Also for an
+	 * existing order given that parent on this save, and for a sub-order a
+	 * plugin already copied the parent's test id onto. In that test's own
+	 * front-end request the test-mode stampers handle sub-orders instead.
 	 *
 	 * @since 2.6.5
 	 *
@@ -2440,34 +2454,55 @@ class Checkview_Woo_Automated_Testing {
 			return;
 		}
 		$parent_id = (int) $order->get_parent_id( 'edit' );
-		if ( $parent_id <= 0 || $parent_id === (int) $order->get_id() || $order->get_meta( CheckView::PARAM_TEST_ID ) ) {
+		if ( $parent_id <= 0 || $parent_id === (int) $order->get_id() ) {
 			return;
 		}
 
-		if ( ! isset( $this->parent_suppressed_test_id[ $parent_id ] ) ) {
+		if ( ! isset( $this->parent_test_stamp[ $parent_id ] ) ) {
 			$parent  = wc_get_order( $parent_id );
 			$test_id = $parent ? (string) $parent->get_meta( CheckView::PARAM_TEST_ID ) : '';
+			if ( '' !== $test_id && ! checkview_is_valid_uuid( $test_id ) ) {
+				$test_id = '';
+			}
 
-			$this->parent_suppressed_test_id[ $parent_id ] = ( '' !== $test_id
-				&& checkview_is_valid_uuid( $test_id )
-				&& $parent->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) === $test_id ) ? $test_id : '';
+			$this->parent_test_stamp[ $parent_id ] = array(
+				$test_id,
+				'' !== $test_id && $parent->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) === $test_id,
+			);
 		}
 
-		$test_id = $this->parent_suppressed_test_id[ $parent_id ];
+		list( $test_id, $has_record ) = $this->parent_test_stamp[ $parent_id ];
 		if ( '' === $test_id ) {
 			return;
 		}
-		// The test's own request: its test-mode stampers own the sub-order.
-		// Another test's request (concurrent runs on one site) does not.
-		if ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID === $test_id ) {
+		// That test's own front-end request: its test-mode stampers own the
+		// sub-order. Another test's request (concurrent runs on one site), or
+		// a request where they are not registered (admin-ajax), does not.
+		if ( $this->test_stampers_registered && defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID === $test_id ) {
 			return;
 		}
 
-		$order->update_meta_data( 'payment_made_by', 'checkview' );
-		$order->update_meta_data( CheckView::PARAM_TEST_ID, $test_id );
-		$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, $test_id );
+		// A plugin may have copied the parent's meta onto the sub-order. Leave
+		// another test's stamp alone; complete this test's.
+		$child_test_id = (string) $order->get_meta( CheckView::PARAM_TEST_ID );
+		if ( '' !== $child_test_id && $child_test_id !== $test_id ) {
+			return;
+		}
+		$needs_stamp  = '' === $child_test_id;
+		$needs_record = $has_record && $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) !== $test_id;
+		if ( ! $needs_stamp && ! $needs_record ) {
+			return;
+		}
 
-		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView stamp from test order [' . $parent_id . '] to a new sub-order for test [' . $test_id . '].' );
+		if ( $needs_stamp ) {
+			$order->update_meta_data( 'payment_made_by', 'checkview' );
+			$order->update_meta_data( CheckView::PARAM_TEST_ID, $test_id );
+		}
+		if ( $needs_record ) {
+			$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, $test_id );
+		}
+
+		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView ' . ( $needs_stamp ? 'stamp' : 'suppression record' ) . ' from test order [' . $parent_id . '] to sub-order for test [' . $test_id . '].' );
 	}
 
 	/**
@@ -2490,18 +2525,27 @@ class Checkview_Woo_Automated_Testing {
 			'woocommerce_order_refunded',
 			'woocommerce_order_partially_refunded',
 			'woocommerce_order_fully_refunded',
+			'woocommerce_pre_payment_complete',
+			'woocommerce_cancelled_order',
+			'woocommerce_order_edit_status',
+			'woocommerce_saved_order_items',
+			'woocommerce_before_delete_order',
+			'woocommerce_delete_order',
+			'woocommerce_trash_order',
 		);
 		if ( in_array( $hook, $hooks, true ) ) {
 			return true;
 		}
 
-		// The status hooks: order_status_changed and one per status.
-		return 1 === preg_match( '/^woocommerce_order_status_[a-z0-9_-]+$/', $hook );
+		// The status hooks (order_status_changed, one per status) and the
+		// admin order actions (woocommerce_order_action_<action>).
+		return 1 === preg_match( '/^woocommerce_order_(status|action)_[a-z0-9_-]+$/', $hook );
 	}
 
 	/**
 	 * Answers 404 to a WooCommerce REST read of a single test order whose
-	 * test asked to hold back integrations (`GET /wc/v{1,2,3}/orders/<id>`),
+	 * test asked to hold back integrations (`GET /wc/v{1,2,3}/orders/<id>`
+	 * and its notes and refunds),
 	 * with the same error WooCommerce gives for an unknown order. Lists are
 	 * filtered by `checkview_exclude_test_orders_from_rest`. CheckView's own
 	 * reads use the `checkview/v1` namespace and are not affected.
@@ -2520,8 +2564,9 @@ class Checkview_Woo_Automated_Testing {
 		if ( ! in_array( $request->get_method(), array( 'GET', 'HEAD' ), true ) ) {
 			return $result;
 		}
-		// Case-insensitive, as WP_REST_Server::dispatch() matches routes.
-		if ( ! preg_match( '#^/wc/v[123]/orders/(\d+)/?$#i', (string) $request->get_route(), $matches ) ) {
+		// The order and its sub-resources (notes, refunds). Case-insensitive,
+		// as WP_REST_Server::dispatch() matches routes.
+		if ( ! preg_match( '#^/wc/v[123]/orders/(\d+)(?:/.*)?$#i', (string) $request->get_route(), $matches ) ) {
 			return $result;
 		}
 		if ( ! function_exists( 'wc_get_order' ) || ! checkview_is_suppressible_test_order( (int) $matches[1] ) ) {

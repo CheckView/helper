@@ -116,9 +116,14 @@ class CV_T_Order extends WC_Order {
 	public function update_meta_data( $key, $value ) {
 		$this->data['meta'][ $key ] = $value;
 	}
+	public function get_changes() {
+		return array();
+	}
 	public function save() {
 		$woo = $GLOBALS['cv_t_woo'];
-		$woo->checkview_stamp_new_order_object( $this ); // woocommerce_before_order_object_save
+		// woocommerce_before_order_object_save: the always-on hook, then the test-mode one.
+		$woo->checkview_inherit_suppression_from_parent( $this );
+		$woo->checkview_stamp_new_order_object( $this );
 		if ( ! empty( $GLOBALS['cv_t_abort_next_write'] ) ) {
 			// create() threw: WC catches it, skips after-save and writes nothing.
 			$GLOBALS['cv_t_abort_next_write'] = false;
@@ -185,6 +190,9 @@ class CheckView {
 function checkview_test_suppression_requested( $test_id ) {
 	return '1' === getenv( 'CV_T_OPTIONS_ON' );
 }
+function checkview_is_valid_uuid( $uuid ) {
+	return is_string( $uuid ) && 1 === preg_match( '/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i', $uuid );
+}
 function get_user_meta( $user_id, $key = '', $single = false ) {
 	return '';
 }
@@ -195,6 +203,8 @@ require CHECKVIEW_INC_DIR . 'woocommercehelper/class-checkview-woo-automated-tes
 
 // The constructor runs request-time setup the stamper does not need.
 $GLOBALS['cv_t_woo'] = ( new ReflectionClass( 'Checkview_Woo_Automated_Testing' ) )->newInstanceWithoutConstructor();
+// A Woo checkout test's front-end request registers the test-mode stampers.
+( new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' ) )->setValue( $GLOBALS['cv_t_woo'], true );
 
 /* ---- Helpers ------------------------------------------------------------ */
 
@@ -356,7 +366,8 @@ cv_t_case();
 $other_parent = cv_t_existing( array( 'meta' => array( 'checkview_test_id' => OTHER_UUID, 'payment_made_by' => 'checkview' ) ) );
 $other_child  = new CV_T_Order( array( 'created_via' => 'dokan', 'parent_id' => $other_parent ) );
 $other_child->save();
-cv_t_check( "a sub-order of another test's order is NOT stamped by this test", null === cv_t_stamp_of( $other_child->get_id() ) );
+cv_t_check( "a sub-order of another test's order is NOT stamped by this test", TEST_UUID !== cv_t_stamp_of( $other_child->get_id() ) );
+cv_t_check( "it carries its parent's test id instead (copied by the always-on hook)", OTHER_UUID === cv_t_stamp_of( $other_child->get_id() ) );
 
 // A plugin re-saves the bot's new order from inside woocommerce_new_order.
 cv_t_case();
