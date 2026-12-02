@@ -390,7 +390,11 @@ cv_t_check( 'a sub-order of a real order copies nothing', null === cv_t_meta( $b
 
 define( 'CHECKVIEW_TEST_ID', TEST_UUID );
 // A Woo checkout test's front-end request registers the test-mode stampers.
-( new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' ) )->setValue( $GLOBALS['cv_t_woo'], true );
+$cv_t_stampers = new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' );
+if ( PHP_VERSION_ID < 80100 ) { // CI runs 8.0; deprecated (no effect) since 8.1.
+	$cv_t_stampers->setAccessible( true );
+}
+$cv_t_stampers->setValue( $GLOBALS['cv_t_woo'], true );
 
 cv_t_test_started( TEST_UUID );
 $order_id = ( new CV_T_Order() )->save();
@@ -523,6 +527,9 @@ cv_t_check( 'and its record', OTHER_UUID === cv_t_meta( $reparent, '_checkview_s
 // This test's own sub-order in a test request where the test-mode stampers
 // are not registered (admin-ajax): the always-on hook stamps it.
 $cv_t_prop = new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$cv_t_prop->setAccessible( true );
+}
 $cv_t_prop->setValue( $GLOBALS['cv_t_woo'], false );
 $own_parent = cv_t_existing( array( 'meta' => array( 'checkview_test_id' => TEST_UUID, 'payment_made_by' => 'checkview', '_checkview_suppress_integrations' => TEST_UUID ) ) );
 $GLOBALS['cv_t_other_request'] = true;

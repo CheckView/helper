@@ -204,7 +204,11 @@ require CHECKVIEW_INC_DIR . 'woocommercehelper/class-checkview-woo-automated-tes
 // The constructor runs request-time setup the stamper does not need.
 $GLOBALS['cv_t_woo'] = ( new ReflectionClass( 'Checkview_Woo_Automated_Testing' ) )->newInstanceWithoutConstructor();
 // A Woo checkout test's front-end request registers the test-mode stampers.
-( new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' ) )->setValue( $GLOBALS['cv_t_woo'], true );
+$cv_t_stampers = new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'test_stampers_registered' );
+if ( PHP_VERSION_ID < 80100 ) { // CI runs 8.0; deprecated (no effect) since 8.1.
+	$cv_t_stampers->setAccessible( true );
+}
+$cv_t_stampers->setValue( $GLOBALS['cv_t_woo'], true );
 
 /* ---- Helpers ------------------------------------------------------------ */
 
