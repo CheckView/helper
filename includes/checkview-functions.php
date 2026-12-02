@@ -389,6 +389,43 @@ if ( ! function_exists( 'checkview_test_suppression_requested' ) ) {
 	}
 }
 
+if ( ! function_exists( 'checkview_is_suppressible_test_customer' ) ) {
+	/**
+	 * Whether `customer.*` webhooks for a user should be held back because a
+	 * CheckView test created the user (stores that require an account at
+	 * checkout) and that test asked to hold back integrations.
+	 *
+	 * Same invariant as `checkview_is_suppressible_test_order()`: the user
+	 * carries the test id (`CheckView::META_TEST_USER`), and either the
+	 * test's options are still set or the user carries
+	 * `CheckView::META_SUPPRESS_INTEGRATIONS` with the same test id. Covers
+	 * later requests that save the customer (an order completed by a
+	 * background job updates the paying customer) after the options are gone.
+	 *
+	 * @since 2.6.5
+	 *
+	 * @param mixed $user_id User id (webhook `$arg`, int or numeric string).
+	 * @return bool
+	 */
+	function checkview_is_suppressible_test_customer( $user_id ) {
+		if ( get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return false;
+		}
+		if ( ! is_numeric( $user_id ) || (int) $user_id <= 0 ) {
+			return false;
+		}
+		$user_id = (int) $user_id;
+
+		$test_id = (string) get_user_meta( $user_id, CheckView::META_TEST_USER, true );
+		if ( '' === $test_id || ! checkview_is_valid_uuid( $test_id ) ) {
+			return false;
+		}
+
+		return checkview_test_suppression_requested( $test_id )
+			|| get_user_meta( $user_id, CheckView::META_SUPPRESS_INTEGRATIONS, true ) === $test_id;
+	}
+}
+
 if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 	/**
 	 * Determines whether webhooks/actions on a WooCommerce order should be
@@ -474,7 +511,7 @@ if ( ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
 			if ( ! isset( $logged_failures[ $order_id ] ) ) {
 				Checkview_Admin_Logs::add(
 					'ip-logs',
-					"Suppress gate failed for order #{$order_id} (test {$test_id}): no active suppression option found"
+					"Suppress gate failed for order #{$order_id} (test {$test_id}): no suppression option or order meta for this test"
 				);
 				$logged_failures[ $order_id ] = true;
 			}

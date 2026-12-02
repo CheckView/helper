@@ -64,6 +64,18 @@ function get_option( $name, $default = false ) {
 	return $GLOBALS['cv_t_options'][ $name ] ?? $default;
 }
 
+$GLOBALS['cv_t_user_meta'] = array();
+function get_user_meta( $user_id, $key = '', $single = false ) {
+	return $GLOBALS['cv_t_user_meta'][ $user_id ][ $key ] ?? '';
+}
+function add_user_meta( $user_id, $key, $value, $unique = false ) {
+	if ( $unique && isset( $GLOBALS['cv_t_user_meta'][ $user_id ][ $key ] ) ) {
+		return false;
+	}
+	$GLOBALS['cv_t_user_meta'][ $user_id ][ $key ] = $value;
+	return true;
+}
+
 $GLOBALS['cv_t_db']      = array();
 $GLOBALS['cv_t_next_id'] = 100;
 
@@ -114,7 +126,10 @@ class CV_T_Order extends WC_Order {
 	}
 	public function save() {
 		$woo = $GLOBALS['cv_t_woo'];
-		if ( defined( 'CHECKVIEW_TEST_ID' ) ) {
+		// A request that is not the test's (a background job): CHECKVIEW_TEST_ID
+		// is not defined there, so no stamper runs.
+		$in_test = defined( 'CHECKVIEW_TEST_ID' ) && empty( $GLOBALS['cv_t_other_request'] );
+		if ( $in_test ) {
 			$woo->checkview_stamp_new_order_object( $this ); // woocommerce_before_order_object_save
 		}
 		$is_new = ! $this->id;
@@ -122,7 +137,7 @@ class CV_T_Order extends WC_Order {
 			$this->id = $GLOBALS['cv_t_next_id']++;
 		}
 		$GLOBALS['cv_t_db'][ $this->id ] = $this->data;
-		if ( defined( 'CHECKVIEW_TEST_ID' ) ) {
+		if ( $in_test ) {
 			if ( $is_new ) {
 				$woo->checkview_stamp_order_meta( $this->id ); // woocommerce_new_order
 			}
@@ -167,6 +182,7 @@ class CV_T_Webhook {
 
 class CheckView {
 	const PARAM_TEST_ID              = 'checkview_test_id';
+	const META_TEST_USER             = '_checkview_test_user';
 	const META_SUPPRESS_INTEGRATIONS = '_checkview_suppress_integrations';
 }
 require CHECKVIEW_INC_DIR . 'checkview-functions.php';
@@ -204,6 +220,20 @@ function cv_t_delivers( $topic, $order_id ) {
 function cv_t_meta( $id, $key ) {
 	return $GLOBALS['cv_t_db'][ $id ]['meta'][ $key ] ?? null;
 }
+/** An order that already exists, saved before this request. */
+function cv_t_existing( array $data ) {
+	$id                        = $GLOBALS['cv_t_next_id']++;
+	$GLOBALS['cv_t_db'][ $id ] = ( new CV_T_Order( $data ) )->data;
+	return $id;
+}
+/** Loads and saves the order in a request that is not the test's. */
+function cv_t_save_elsewhere( $id ) {
+	$GLOBALS['cv_t_other_request'] = true;
+	$order                         = wc_get_order( $id );
+	$order->update_meta_data( '_some_plugin_synced', 'yes' );
+	$order->save();
+	$GLOBALS['cv_t_other_request'] = false;
+}
 
 /* ---- Pure predicate cases (no test request) ------------------------------ */
 
@@ -236,10 +266,19 @@ cv_t_check( 'the test order is stamped with the test id', TEST_UUID === cv_t_met
 cv_t_check( 'the test order records the suppression with the test id', TEST_UUID === cv_t_meta( $order_id, '_checkview_suppress_integrations' ) );
 cv_t_check( 'order.updated is held back during the test', false === cv_t_delivers( 'order.updated', $order_id ) );
 
+// A real order the bot's request re-saves is not stamped at all.
+$real_id = cv_t_existing( array( 'payment_method' => 'stripe', 'billing_email' => 'shopper@example.com' ) );
+wc_get_order( $real_id )->save();
+cv_t_check( 'a real order re-saved during the test gets no test id', null === cv_t_meta( $real_id, 'checkview_test_id' ) );
+cv_t_check( 'a real order re-saved during the test gets no suppression record', null === cv_t_meta( $real_id, '_checkview_suppress_integrations' ) );
+
 cv_t_test_completed( TEST_UUID );
 cv_t_check( 'the per-test options are gone after the order-placing request', false === checkview_test_suppression_requested( TEST_UUID ) );
 cv_t_check( 'the order is still suppressible after the options are gone', true === checkview_is_suppressible_test_order( $order_id ) );
+cv_t_save_elsewhere( $order_id );
+cv_t_check( 'a save by another request keeps the suppression record', TEST_UUID === cv_t_meta( $order_id, '_checkview_suppress_integrations' ) );
 cv_t_check( 'order.updated from a later save is still held back', false === cv_t_delivers( 'order.updated', $order_id ) );
+cv_t_check( 'the real order\'s webhooks still deliver', true === cv_t_delivers( 'order.updated', $real_id ) );
 cv_t_check( 'order.created from a later request is still held back', false === cv_t_delivers( 'order.created', (string) $order_id ) );
 cv_t_check( 'the Mailchimp gate still blocks a later push', false === $GLOBALS['cv_t_woo']->checkview_mailchimp_should_push_order( $order_id ) );
 
@@ -250,11 +289,7 @@ unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
 /* ---- An order stamped on the after-save path also records it ------------ */
 
 cv_t_test_started( TEST_UUID );
-$pending = ( new CV_T_Order( array( 'payment_method' => 'stripe', 'billing_email' => 'someone@example.com', 'created_via' => 'admin' ) ) );
-$pending_id = 0;
-// Saved before this request: no stamping.
-$pending_id                           = $GLOBALS['cv_t_next_id']++;
-$GLOBALS['cv_t_db'][ $pending_id ]   = $pending->data;
+$pending_id = cv_t_existing( array( 'payment_method' => 'stripe', 'billing_email' => 'someone@example.com', 'created_via' => 'admin' ) );
 WC()->session->data['order_awaiting_payment'] = $pending_id;
 wc_get_order( $pending_id )->save();
 cv_t_check( 'the session\'s pending order is stamped on save', TEST_UUID === cv_t_meta( $pending_id, 'checkview_test_id' ) );
@@ -269,6 +304,51 @@ $off_id = ( new CV_T_Order() )->save();
 cv_t_check( 'a test without Disable Actions is still stamped', TEST_UUID === cv_t_meta( $off_id, 'checkview_test_id' ) );
 cv_t_check( 'a test without Disable Actions records no suppression', null === cv_t_meta( $off_id, '_checkview_suppress_integrations' ) );
 cv_t_check( 'its order.updated delivers', true === cv_t_delivers( 'order.updated', $off_id ) );
+
+/* ---- Stamped before the options existed: the record is added later ----- */
+
+$early_id = ( new CV_T_Order() )->save();
+cv_t_check( 'an order stamped without options has no record yet', null === cv_t_meta( $early_id, '_checkview_suppress_integrations' ) );
+cv_t_test_started( TEST_UUID );
+wc_get_order( $early_id )->save();
+cv_t_check( 'its next save in the test request adds the record', TEST_UUID === cv_t_meta( $early_id, '_checkview_suppress_integrations' ) );
+cv_t_check( 'and keeps the original test id', TEST_UUID === cv_t_meta( $early_id, 'checkview_test_id' ) );
+
+/* ---- A sub-order made after the options are gone inherits the record --- */
+
+$parent_id = ( new CV_T_Order() )->save();
+cv_t_test_completed( TEST_UUID );
+$child_id = ( new CV_T_Order( array( 'parent_id' => $parent_id, 'payment_method' => 'stripe', 'billing_email' => 'vendor@example.com', 'created_via' => 'marketplace' ) ) )->save();
+cv_t_check( 'the sub-order is stamped through its parent', TEST_UUID === cv_t_meta( $child_id, 'checkview_test_id' ) );
+cv_t_check( 'the sub-order inherits the parent\'s record', TEST_UUID === cv_t_meta( $child_id, '_checkview_suppress_integrations' ) );
+cv_t_check( 'the sub-order\'s later order.updated is held back', false === cv_t_delivers( 'order.updated', $child_id ) );
+
+$plain_parent = ( new CV_T_Order() )->save(); // Options gone: stamped, no record.
+$plain_child  = ( new CV_T_Order( array( 'parent_id' => $plain_parent, 'payment_method' => 'stripe', 'billing_email' => 'vendor@example.com', 'created_via' => 'marketplace' ) ) )->save();
+cv_t_check( 'a sub-order of a parent without the record gets none', null === cv_t_meta( $plain_child, '_checkview_suppress_integrations' ) );
+
+/* ---- Customers a test creates (account-required checkout) -------------- */
+
+cv_t_test_started( TEST_UUID );
+$GLOBALS['cv_t_woo']->checkview_stamp_test_customer( 501 );
+cv_t_check( 'the test customer is stamped with the test id', TEST_UUID === get_user_meta( 501, '_checkview_test_user', true ) );
+cv_t_check( 'the test customer records the suppression', TEST_UUID === get_user_meta( 501, '_checkview_suppress_integrations', true ) );
+cv_t_check( 'customer.created is held back during the test', false === cv_t_delivers( 'customer.created', 501 ) );
+cv_t_test_completed( TEST_UUID );
+cv_t_check( 'customer.updated from a later request is still held back', false === cv_t_delivers( 'customer.updated', '501' ) );
+cv_t_check( 'customer.deleted at clean-up is held back', false === cv_t_delivers( 'customer.deleted', 501 ) );
+
+$GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
+cv_t_check( 'the kill switch lets the customer webhook through', true === cv_t_delivers( 'customer.updated', 501 ) );
+unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
+
+$GLOBALS['cv_t_woo']->checkview_stamp_test_customer( 502 ); // Options gone: Disable Actions off.
+cv_t_check( 'a test customer without Disable Actions records no suppression', '' === get_user_meta( 502, '_checkview_suppress_integrations', true ) );
+cv_t_check( 'its customer.updated delivers', true === cv_t_delivers( 'customer.updated', 502 ) );
+cv_t_check( 'a real customer\'s customer.updated delivers', true === cv_t_delivers( 'customer.updated', 503 ) );
+
+$GLOBALS['cv_t_user_meta'][504] = array( '_checkview_suppress_integrations' => TEST_UUID );
+cv_t_check( 'a user with the record but no test id is not held back', true === cv_t_delivers( 'customer.updated', 504 ) );
 
 /* ---- Summary ------------------------------------------------------------ */
 

@@ -1447,6 +1447,15 @@ class Checkview_Woo_Automated_Testing {
 			return $should_deliver;
 		}
 
+		// A customer a test created (account-required checkout): held back
+		// for as long as the user exists, not only during the test request.
+		// A later request can save the customer (an order completed by a
+		// background job updates the paying customer) after the per-test
+		// options are gone.
+		if ( 0 === strpos( (string) $topic, 'customer.' ) && checkview_is_suppressible_test_customer( $arg ) ) {
+			return false;
+		}
+
 		// Non-order-scoped topics (`customer.*`, `product.*`, `coupon.*`):
 		// $arg is NOT an order ID, so the meta-based check above doesn't
 		// apply. But these CAN fire during a CheckView test — e.g. WC fires
@@ -1460,10 +1469,7 @@ class Checkview_Woo_Automated_Testing {
 		// CheckView test with active suppression, drop the delivery.
 		// Otherwise pass through (real-customer customer/product/coupon
 		// events deliver normally — they don't have CHECKVIEW_TEST_ID defined).
-		if ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID && (
-			get_option( 'disable_webhooks_' . CHECKVIEW_TEST_ID ) === 'true'
-			|| get_option( 'disable_actions_' . CHECKVIEW_TEST_ID ) === 'true'
-		) ) {
+		if ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID && checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
 			return false;
 		}
 
@@ -1628,9 +1634,7 @@ class Checkview_Woo_Automated_Testing {
 		if ( get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
 			return;
 		}
-		$suppress = ( get_option( 'disable_actions_' . CHECKVIEW_TEST_ID ) === 'true' )
-				|| ( get_option( 'disable_webhooks_' . CHECKVIEW_TEST_ID ) === 'true' );
-		if ( ! $suppress ) {
+		if ( ! checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
 			return;
 		}
 
@@ -1745,8 +1749,10 @@ class Checkview_Woo_Automated_Testing {
 	 *
 	 * Per-order gating via `checkview_is_suppressible_test_order()` — same invariant
 	 * as the WooCommerce webhook filter: the order must carry a valid
-	 * `checkview_test_id` stamp AND its per-test `disable_*_<uuid>` option
-	 * must still be active. Real customer orders always fall through.
+	 * `checkview_test_id` stamp AND its test must have asked to hold back
+	 * integrations (per-test `disable_*_<uuid>` option still set, or the
+	 * order's `CheckView::META_SUPPRESS_INTEGRATIONS`). Real customer orders
+	 * always fall through.
 	 *
 	 * @since 2.3.0
 	 *
@@ -1855,10 +1861,7 @@ class Checkview_Woo_Automated_Testing {
 			return false;
 		}
 
-		$suppress = ( get_option( 'disable_actions_' . $test_id ) === 'true' )
-				|| ( get_option( 'disable_webhooks_' . $test_id ) === 'true' );
-
-		return $suppress ? $test_id : false;
+		return checkview_test_suppression_requested( $test_id ) ? $test_id : false;
 	}
 
 	/**
@@ -2165,6 +2168,12 @@ class Checkview_Woo_Automated_Testing {
 			if ( $stamp ) {
 				if ( CHECKVIEW_TEST_ID === $stamp ) {
 					$this->parent_is_test_order[ (int) $order->get_id() ] = true;
+					// Stamped earlier without the suppression record (its
+					// request had no options yet): add it now, so it does not
+					// depend on the options outliving this request.
+					if ( CHECKVIEW_TEST_ID !== $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) && $this->checkview_stamp_suppression( $order ) ) {
+						$order->save();
+					}
 				}
 				return;
 			}
@@ -2261,19 +2270,37 @@ class Checkview_Woo_Automated_Testing {
 	 * subscriber with the full order (a store's order-management system
 	 * imported a test order through its `order.updated` webhook).
 	 *
-	 * Called only while stamping the test's own order, with the meta not
-	 * yet saved; the caller's write stores it.
+	 * Recorded when the test's options are set, or when the order's parent
+	 * (a sub-order a marketplace or order-splitting plugin creates) already
+	 * carries the record for this test, so a sub-order made after the
+	 * options are gone inherits it.
+	 *
+	 * Called only for the test's own order, with the meta not yet saved; the
+	 * caller's write stores it.
 	 *
 	 * @since 2.6.5
 	 *
-	 * @param WC_Order $order Order being stamped with `CHECKVIEW_TEST_ID`.
-	 * @return void
+	 * @param WC_Order $order Order stamped with `CHECKVIEW_TEST_ID`.
+	 * @return bool Whether the record was added.
 	 */
 	private function checkview_stamp_suppression( $order ) {
-		if ( ! checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
-			return;
+		$requested = checkview_test_suppression_requested( CHECKVIEW_TEST_ID );
+
+		if ( ! $requested ) {
+			$parent_id = (int) $order->get_parent_id( 'edit' );
+			if ( $parent_id > 0 && $parent_id !== (int) $order->get_id() ) {
+				$parent    = wc_get_order( $parent_id );
+				$requested = $parent
+					&& CHECKVIEW_TEST_ID === $parent->get_meta( CheckView::PARAM_TEST_ID )
+					&& CHECKVIEW_TEST_ID === $parent->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS );
+			}
+		}
+
+		if ( ! $requested ) {
+			return false;
 		}
 		$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID );
+		return true;
 	}
 
 	/**
@@ -2377,6 +2404,12 @@ class Checkview_Woo_Automated_Testing {
 
 		if ( add_user_meta( $customer_id, CheckView::META_TEST_USER, CHECKVIEW_TEST_ID, true ) ) {
 			Checkview_Admin_Logs::add( 'ip-logs', 'Stamped CheckView test id on customer [' . $customer_id . '] for test [' . CHECKVIEW_TEST_ID . '].' );
+
+			// Keeps the customer's `customer.*` webhooks held back after the
+			// per-test options are gone (`checkview_is_suppressible_test_customer`).
+			if ( checkview_test_suppression_requested( CHECKVIEW_TEST_ID ) ) {
+				add_user_meta( $customer_id, CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID, true );
+			}
 		}
 	}
 
