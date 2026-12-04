@@ -7,7 +7,7 @@ Tested up to: 7.2
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.6.4
+Stable tag: 2.6.5
 
 [CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
 
@@ -206,6 +206,12 @@ Support and test configuration are handled through the CheckView platform. Pleas
 3. CheckView general settings.
 
 == Changelog ==
+
+= 2.6.5 =
+* WooCommerce: When a test runs with Disable Actions on, its order is now held back from webhooks and Mailchimp until CheckView deletes it, not only while the test is running, and the MailerLite block no longer lapses after a day. Before, another plugin saving the order shortly after the test (a background job, for example) could still send it to a connected system such as an order-management or shipping service. The "Order updated" webhook for a pending order that the checkout reuses is now held back too.
+* WooCommerce: The same now covers custom Action webhooks on order events and sub-orders other plugins create for the test order. On stores that require an account at checkout, webhooks for the customer account a test creates are also held back for as long as that account exists.
+* WooCommerce: An integration that asks the WooCommerce REST API by ID for a test order held back this way now gets "Invalid ID", and order lists that name the ID directly leave it out, as other order lists already did.
+* WooCommerce: With Disable Actions off, the "Order deleted" webhook for a test order is now sent like the test's other webhooks instead of always being held back.
 
 = 2.6.4 =
 * WP 7.2 compatibility: Bump "Tested up to" to 7.2.
@@ -731,6 +737,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.5 =
+With Disable Actions on, test orders are no longer sent to webhooks or Mailchimp when another plugin saves them after the test ends.
 
 = 2.6.4 =
 Fixes email tests that failed since 2.6.3 on Contact Form 7 forms whose drop-down options carry the recipient address (CF7 pipes, such as "Sales|sales@example.com").
