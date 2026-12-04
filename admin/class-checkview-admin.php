@@ -690,7 +690,7 @@ class Checkview_Admin {
 		// on Woo order-completion `did_action()` checks so options survive
 		// intermediate test requests like cart visits and Store API cart
 		// fetches until the actual order-creating request's shutdown).
-		if ( ! defined( 'CHECKVIEW_DISABLE_WEBHOOKS' ) && $disable_webhooks ) {
+		if ( ! defined( 'CHECKVIEW_DISABLE_WEBHOOKS' ) && 'true' === $disable_webhooks ) {
 			define( 'CHECKVIEW_DISABLE_WEBHOOKS', 'true' );
 
 			Checkview_Admin_Logs::add( 'ip-logs', 'Defined constant [CHECKVIEW_DISABLE_WEBHOOKS] as [' . CHECKVIEW_DISABLE_WEBHOOKS . '].' );
