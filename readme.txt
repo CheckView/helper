@@ -207,6 +207,10 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 == Changelog ==
 
+= 2.6.6 =
+* WooCommerce: A checkout test no longer risks leaving Stripe in test mode. CheckView puts Stripe in test mode for its own test visits only. If the Stripe plugin saved its settings during one of those visits (it can after a plugin update, for example), test mode was saved with them and the store kept taking test payments until someone switched it back. The store's real Stripe mode is now kept whenever the settings are saved during a test.
+* WooCommerce: The same now applies to the Simple Cloudflare Turnstile list of skipped payment methods, which CheckView adjusts during a test.
+
 = 2.6.5 =
 * WooCommerce: When a test runs with Disable Actions on, its order is now held back from webhooks and Mailchimp until CheckView deletes it, not only while the test is running, and the MailerLite block no longer lapses after a day. Before, another plugin saving the order shortly after the test (a background job, for example) could still send it to a connected system such as an order-management or shipping service. The "Order updated" webhook for a pending order that the checkout reuses is now held back too.
 * WooCommerce: The same now covers custom Action webhooks on order events and sub-orders other plugins create for the test order. On stores that require an account at checkout, webhooks for the customer account a test creates are also held back for as long as that account exists.

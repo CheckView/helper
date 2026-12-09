@@ -33,6 +33,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: php tests/cf7-piped-select-test.php
         if: ${{ !cancelled() }}
+      - run: php tests/forced-option-save-test.php
+        if: ${{ !cancelled() }}
       - run: php tests/opcache-restrict-test.php
         if: ${{ !cancelled() }}
       # Real OPcache: refused, allowed, and allowed for a relative CLI path.

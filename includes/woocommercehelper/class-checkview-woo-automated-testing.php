@@ -1119,6 +1119,111 @@ class Checkview_Woo_Automated_Testing {
 	}
 
 	/**
+	 * Options this request is reading without its forced value, by option name.
+	 *
+	 * @var array<string,bool>
+	 */
+	private static $unforced_option_reads = array();
+
+	/**
+	 * Forces a value on an option for this request without letting it be saved.
+	 *
+	 * An `option_{$option}` filter changes what every reader gets. A plugin
+	 * that reads the option, edits one key and saves the whole value back
+	 * (WooCommerce Stripe does, from several storefront paths) would write the
+	 * forced value to the database, where it outlives the test: a live store
+	 * was left in Stripe test mode this way. So every save of the option in
+	 * this request first gets the stored value put back by `$restore`.
+	 *
+	 * @since 2.6.6
+	 *
+	 * @param string   $option  Option name.
+	 * @param callable $force   Gets the option's value, returns the forced one.
+	 * @param callable $restore Gets the value being saved and the stored value
+	 *                          (false if none), returns the value to save.
+	 * @return void
+	 */
+	public static function checkview_force_option_for_request( $option, $force, $restore ) {
+		add_filter(
+			'option_' . $option,
+			function ( $value ) use ( $option, $force ) {
+				if ( ! empty( self::$unforced_option_reads[ $option ] ) ) {
+					return $value;
+				}
+
+				return call_user_func( $force, $value );
+			}
+		);
+
+		// Last, so nothing re-adds the forced value after this.
+		add_filter(
+			'pre_update_option_' . $option,
+			function ( $value ) use ( $option, $restore ) {
+				self::$unforced_option_reads[ $option ] = true;
+				try {
+					$stored = get_option( $option );
+				} finally {
+					unset( self::$unforced_option_reads[ $option ] );
+				}
+
+				return call_user_func( $restore, $value, $stored );
+			},
+			PHP_INT_MAX
+		);
+	}
+
+	/**
+	 * Puts the stored Stripe mode back into Stripe settings about to be saved.
+	 *
+	 * @since 2.6.6
+	 *
+	 * @param mixed $value  Settings being saved.
+	 * @param mixed $stored Settings in the database, false if none.
+	 * @return mixed Settings to save.
+	 */
+	public static function checkview_restore_stripe_test_mode( $value, $stored ) {
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+
+		if ( is_array( $stored ) && array_key_exists( 'testmode', $stored ) ) {
+			$value['testmode'] = $stored['testmode'];
+		} else {
+			unset( $value['testmode'] );
+		}
+
+		Checkview_Admin_Logs::add( 'ip-logs', 'Stripe settings were saved during a test request; kept the stored Stripe mode.' );
+
+		return $value;
+	}
+
+	/**
+	 * Takes `checkview` back out of Turnstile's skipped payment methods about
+	 * to be saved, unless the stored list already had it.
+	 *
+	 * @since 2.6.6
+	 *
+	 * @param mixed $value  Methods being saved.
+	 * @param mixed $stored Methods in the database, false if none.
+	 * @return mixed Methods to save.
+	 */
+	public static function checkview_restore_turnstile_payment_methods( $value, $stored ) {
+		if ( ! is_array( $value ) || ( is_array( $stored ) && in_array( 'checkview', $stored, true ) ) ) {
+			return $value;
+		}
+
+		$was_list = array_keys( $value ) === array_keys( array_values( $value ) );
+		$value    = array_filter(
+			$value,
+			static function ( $method ) {
+				return 'checkview' !== $method;
+			}
+		);
+
+		return $was_list ? array_values( $value ) : $value;
+	}
+
+	/**
 	 * Sets up additional hooks for CheckView test submissions.
 	 *
 	 * @return void
@@ -1142,16 +1247,18 @@ class Checkview_Woo_Automated_Testing {
 		if ( ! is_admin() && class_exists( 'WooCommerce' ) ) {
 			add_action( 'wp_loaded', array( __CLASS__, 'checkview_publish_test_product_for_run' ) );
 
-			// Always use Stripe test mode when on dev or staging.
-			add_filter(
-				'option_woocommerce_stripe_settings',
+			// Use Stripe test mode for this request. Forced on what code reads,
+			// never on what gets saved: see checkview_force_option_for_request().
+			self::checkview_force_option_for_request(
+				'woocommerce_stripe_settings',
 				function ( $value ) {
 					Checkview_Admin_Logs::add( 'ip-logs', 'Setting Woo test mode to true for hook [option_woocommerce_stripe_settings].' );
 
 					$value['testmode'] = 'yes';
 
 					return $value;
-				}
+				},
+				array( __CLASS__, 'checkview_restore_stripe_test_mode' )
 			);
 
 			// Turn test mode on for stripe payments.
@@ -1196,8 +1303,8 @@ class Checkview_Woo_Automated_Testing {
 			// where our cfturnstile_whitelisted filter lives. Adding 'checkview' to the
 			// skipped payment methods list makes turnstile skip validation entirely.
 			// Since 2.0.30.
-			add_filter(
-				'option_cfturnstile_selected_payment_methods',
+			self::checkview_force_option_for_request(
+				'cfturnstile_selected_payment_methods',
 				function ( $methods ) {
 					if ( ! is_array( $methods ) ) {
 						$methods = array();
@@ -1207,7 +1314,8 @@ class Checkview_Woo_Automated_Testing {
 						Checkview_Admin_Logs::add( 'ip-logs', 'Added checkview to turnstile skipped payment methods list.' );
 					}
 					return $methods;
-				}
+				},
+				array( __CLASS__, 'checkview_restore_turnstile_payment_methods' )
 			);
 
 			// Make the test product visible in the catalog.
