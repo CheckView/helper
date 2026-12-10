@@ -209,8 +209,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 = 2.6.7 =
 * WooCommerce: When a test runs with Disable Actions on, its order is no longer recorded with Avalara by WooCommerce AvaTax, or pushed or queued for QuickBooks by MyWorks Sync for QuickBooks Online when the order is placed or paid. A scheduled MyWorks sync that runs while the test order still exists is not covered.
+* WooCommerce: When a test runs with Disable Actions on, Kit (ConvertKit) for WooCommerce no longer adds the test's customer to your Kit list or records the test order as a purchase in Kit. It also no longer keeps the test's checkout email for its abandoned cart tagging.
 * WooCommerce: ShipStation for WooCommerce no longer imports a test order, whatever the test's Disable Actions setting, when it checks the store for new orders while the test order still exists.
-* Tracking: When a test runs with Disable Actions on, the test's page views, cart, checkout and purchase are no longer sent to ad platforms from your site's server by Facebook for WooCommerce (3.3.0 or later), PixelYourSite (11.4.8 or later for all pixels, earlier versions for Meta and most OpenAI events) or Pinterest for WooCommerce (1.6.3 or later). Before, a test checkout could be counted as a real purchase in ad reporting. On older Facebook for WooCommerce and Pinterest for WooCommerce versions the pixel is switched off for the test's pages instead. Events a plugin sends later from a scheduled job are not covered. Turn Disable Actions off for a test that should reach your Conversions API.
+* Tracking: When a test runs with Disable Actions on, the test's page views, cart, checkout and purchase are no longer sent to ad platforms from your site's server by Facebook for WooCommerce (3.3.0 or later), PixelYourSite (11.4.8 or later for all pixels, earlier versions for Meta and most OpenAI events), Pinterest for WooCommerce (1.6.3 or later) or Meta Pixel for WordPress. Before, a test checkout could be counted as a real purchase in ad reporting. On older Facebook for WooCommerce and Pinterest for WooCommerce versions the pixel is switched off for the test's pages instead. Events a plugin sends later from a scheduled job are not covered. Turn Disable Actions off for a test that should reach your Conversions API.
 * Logs: During a test, CheckView now records which hosts your site's server calls through the WordPress HTTP API while it handles the test's own requests: host name, method and count, in a new outbound log. It never writes the full address, query strings, headers, keys or content. Nothing is blocked, delayed or changed. Plugins that use their own HTTP client and calls made later by scheduled jobs are not covered. To turn it off, run `wp option update cv_outbound_watch off` with WP-CLI or return false from the `checkview_outbound_watch_enabled` filter.
 
 = 2.6.6 =
@@ -750,7 +751,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Upgrade Notice ==
 
 = 2.6.7 =
-ShipStation now skips test orders. With Disable Actions on, test orders also stay out of AvaTax and QuickBooks sync and are not reported to ad platforms from your server by Facebook, PixelYourSite or Pinterest. Updating from 2.6.5 or earlier with Stripe? Check Stripe is not in test mode.
+ShipStation skips test orders. With Disable Actions on, test orders also stay out of AvaTax, QuickBooks and Kit. Your server no longer reports them to ad platforms via Facebook, Meta Pixel, PixelYourSite or Pinterest. Updating from 2.6.5 or earlier with Stripe? Check Stripe is not in test mode.
 
 = 2.6.6 =
 Urgent for WooCommerce stores on Stripe Gateway 11.3.0 or later: a change in that version of the Stripe plugin lets a CheckView checkout test leave Stripe in test mode and stop real payments. Update now and then check that Stripe is not in test mode.

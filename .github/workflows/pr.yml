@@ -39,6 +39,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: CV_T_NO_MYWORKS=1 php tests/order-sync-guard-test.php
         if: ${{ !cancelled() }}
+      - run: CV_T_NO_KIT=1 php tests/order-sync-guard-test.php
+        if: ${{ !cancelled() }}
       - run: php tests/ad-event-mute-test.php
         if: ${{ !cancelled() }}
       - run: CV_T_OLD_VERSIONS=1 php tests/ad-event-mute-test.php

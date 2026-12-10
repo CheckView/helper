@@ -1,8 +1,9 @@
 <?php
 /**
- * Tests that CheckView test orders stay out of three order-sync plugins the
+ * Tests that CheckView test orders stay out of the order-sync plugins the
  * webhook filter cannot reach: WooCommerce AvaTax, ShipStation for
- * WooCommerce and MyWorks Sync for QuickBooks Online. A real customer order
+ * WooCommerce, MyWorks Sync for QuickBooks Online and Kit (ConvertKit) for
+ * WooCommerce. A real customer order
  * must be handled exactly as before.
  *
  * Self-contained: WordPress and WooCommerce are stubbed below, so this runs
@@ -10,9 +11,11 @@
  *
  *     php tests/order-sync-guard-test.php
  *     CV_T_NO_MYWORKS=1 php tests/order-sync-guard-test.php
+ *     CV_T_NO_KIT=1 php tests/order-sync-guard-test.php
  *
- * The second form is a store without MyWorks Sync (a class cannot be
- * unloaded, so it is a separate run).
+ * The second and third forms are a store without MyWorks Sync and one
+ * without Kit for WooCommerce (a class cannot be unloaded, so each is a
+ * separate run).
  *
  * Exits non-zero when any assertion fails.
  *
@@ -156,6 +159,16 @@ function get_option( $name, $default = false ) {
 function get_user_meta( $user_id, $key = '', $single = false ) {
 	return '';
 }
+$GLOBALS['cv_t_ajax'] = false;
+function wp_doing_ajax() {
+	return $GLOBALS['cv_t_ajax'];
+}
+function sanitize_text_field( $value ) {
+	return trim( (string) $value );
+}
+function wp_unslash( $value ) {
+	return $value;
+}
 
 class WC_Order {}
 class WC_Order_Refund {}
@@ -177,6 +190,18 @@ class CV_T_Order extends WC_Order {
 	}
 	public function get_meta( $key ) {
 		return $this->data['meta'][ $key ] ?? '';
+	}
+	public function update_meta_data( $key, $value ) {
+		$this->data['meta'][ $key ] = $value;
+	}
+	public function get_parent_id( $context = 'view' ) {
+		return $this->data['parent'] ?? 0;
+	}
+	public function get_customer_id( $context = 'view' ) {
+		return 0;
+	}
+	public function get_changes() {
+		return $this->data['changes'] ?? array();
 	}
 }
 function wc_get_order( $id ) {
@@ -222,6 +247,27 @@ if ( ! getenv( 'CV_T_NO_MYWORKS' ) ) {
 		}
 		public function two_args( $order_id = '', $second = 'missing' ) {
 			$this->calls[] = 'two:' . $order_id . ':' . $second;
+		}
+	}
+}
+/** Kit for WooCommerce: the two objects whose callbacks send to Kit. */
+if ( ! getenv( 'CV_T_NO_KIT' ) ) {
+	class CKWC_Order {
+		public $calls = array();
+		public function maybe_subscribe_customer( $order_id ) {
+			$this->calls[] = 'subscribe:' . $order_id;
+		}
+		public function send_purchase_data_action( $order_id ) {
+			$this->calls[] = 'purchase:' . $order_id;
+		}
+	}
+	class CKWC_Abandoned_Cart {
+		public $calls = array();
+		public function store_abandoned_cart_email() {
+			$this->calls[] = 'email';
+		}
+		public function clear_abandoned_cart( $order_id ) {
+			$this->calls[] = 'clear:' . $order_id;
 		}
 	}
 }
@@ -405,6 +451,152 @@ $unbounded               = array_filter(
 );
 cv_t_check( 'the WooCommerce REST list guard still looks at orders of any age (two queries, no date bound)', 2 === count( $GLOBALS['cv_t_queries'] ) && 2 === count( $unbounded ) && in_array( $stale_id, $rest_args['exclude'], true ) );
 
+/* ---- Kit (ConvertKit) for WooCommerce ----------------------------------- */
+
+echo "\nKit for WooCommerce: subscribing the customer (any request)\n";
+$woo                         = cv_t_new_helper();
+Checkview_Admin_Logs::$lines = array();
+
+cv_t_check( 'the customer of a held-back test order is not subscribed', false === $woo->checkview_kit_should_opt_in_customer( true, $held_id ) );
+cv_t_check( 'that is written to the CheckView log', cv_t_logged( 'Kit: kept the customer of test order [' . $held_id . '] off the Kit list.' ) );
+cv_t_check( 'a test order whose test ran with Disable Actions off is subscribed as before', true === $woo->checkview_kit_should_opt_in_customer( true, $open_id ) );
+cv_t_check( 'a real customer order is subscribed as before', true === $woo->checkview_kit_should_opt_in_customer( true, $real_id ) );
+cv_t_check( 'an order Kit already decided not to subscribe stays that way', false === $woo->checkview_kit_should_opt_in_customer( false, $real_id ) );
+cv_t_check( 'no order id: Kit keeps its own answer', true === $woo->checkview_kit_should_opt_in_customer( true, 0 ) );
+$GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
+cv_t_check( 'the kill switch lets a test order through', true === $woo->checkview_kit_should_opt_in_customer( true, $held_id ) );
+unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
+
+echo "\nKit for WooCommerce: purchase data (Kit's own \"already sent\" record on the test order)\n";
+$mark  = new ReflectionMethod( 'Checkview_Woo_Automated_Testing', 'checkview_kit_mark_purchase_sent' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$mark->setAccessible( true ); // Private methods need it before PHP 8.1.
+}
+$order = new CV_T_Order( array( 'meta' => array() ), 900 );
+$mark->invoke( $woo, $order );
+if ( getenv( 'CV_T_NO_KIT' ) ) {
+	cv_t_check( 'a store without Kit: nothing is written', array() === $order->data['meta'] );
+} else {
+	// Kit's purchase_data_sent(): the flag is 'yes' and the id key exists.
+	cv_t_check( 'the order is marked as sent the way Kit checks it', 'yes' === $order->get_meta( 'ckwc_purchase_data_sent' ) && array_key_exists( 'ckwc_purchase_data_id', $order->data['meta'] ) );
+	$sent = new CV_T_Order( array( 'meta' => array( 'ckwc_purchase_data_sent' => 'yes', 'ckwc_purchase_data_id' => '4321' ) ), 901 );
+	$mark->invoke( $woo, $sent );
+	cv_t_check( 'an order Kit already recorded keeps its Kit purchase id', '4321' === $sent->get_meta( 'ckwc_purchase_data_id' ) );
+	$GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
+	$order = new CV_T_Order( array( 'meta' => array() ), 902 );
+	$mark->invoke( $woo, $order );
+	cv_t_check( 'the kill switch writes nothing', array() === $order->data['meta'] );
+	unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
+}
+
+echo "\nKit for WooCommerce: a sub-order made outside the test request (marketplace / order splitting)\n";
+$kit_on = ! getenv( 'CV_T_NO_KIT' );
+$woo    = cv_t_new_helper();
+Checkview_Admin_Logs::$lines = array();
+$child  = new CV_T_Order( array( 'meta' => array(), 'parent' => $held_id ), 0 );
+$woo->checkview_inherit_suppression_from_parent( $child );
+cv_t_check( 'the sub-order gets the stamp and the suppression record', TEST_UUID === $child->get_meta( CheckView::PARAM_TEST_ID ) && TEST_UUID === $child->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) );
+cv_t_check( $kit_on ? 'and Kit\'s purchase record' : 'a store without Kit: no Kit record', $kit_on === ( 'yes' === $child->get_meta( 'ckwc_purchase_data_sent' ) && array_key_exists( 'ckwc_purchase_data_id', $child->data['meta'] ) ) );
+
+// A plugin already copied the parent's stamp and record onto the sub-order.
+$copied = new CV_T_Order(
+	array(
+		'meta'   => array(
+			CheckView::PARAM_TEST_ID              => TEST_UUID,
+			CheckView::META_SUPPRESS_INTEGRATIONS => TEST_UUID,
+		),
+		'parent' => $held_id,
+	),
+	0
+);
+Checkview_Admin_Logs::$lines = array();
+$woo->checkview_inherit_suppression_from_parent( $copied );
+cv_t_check( $kit_on ? 'stamp and record already copied by a plugin: Kit\'s record is still added' : 'stamp and record already copied, no Kit: nothing added', $kit_on === ( 'yes' === $copied->get_meta( 'ckwc_purchase_data_sent' ) ) );
+cv_t_check( 'and no "Copied CheckView" line, since no CheckView meta was copied', ! cv_t_logged( 'Copied CheckView' ) );
+
+$child = new CV_T_Order( array( 'meta' => array(), 'parent' => $open_id ), 0 );
+$woo->checkview_inherit_suppression_from_parent( $child );
+cv_t_check( 'a sub-order of a test that ran with Disable Actions off: no Kit record', '' === $child->get_meta( 'ckwc_purchase_data_sent' ) );
+
+$other_test = new CV_T_Order( array( 'meta' => array( CheckView::PARAM_TEST_ID => OTHER_UUID ), 'parent' => $held_id ), 0 );
+$woo->checkview_inherit_suppression_from_parent( $other_test );
+cv_t_check( 'a sub-order carrying another test\'s stamp is left as it is', array( CheckView::PARAM_TEST_ID => OTHER_UUID ) === $other_test->data['meta'] );
+
+$GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
+$child = new CV_T_Order( array( 'meta' => array(), 'parent' => $held_id ), 0 );
+cv_t_new_helper()->checkview_inherit_suppression_from_parent( $child );
+cv_t_check( 'kill switch on: stamp and record are copied, Kit\'s record is not', TEST_UUID === $child->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) && '' === $child->get_meta( 'ckwc_purchase_data_sent' ) );
+unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
+
+echo "\nKit for WooCommerce: kill-switch for the test's own requests\n";
+/** Kit's callbacks plus another plugin's, as Kit 2.2.6 registers them. */
+function cv_t_boot_kit() {
+	cv_t_reset_hooks();
+	$other = new CV_T_Other_Plugin();
+	add_action( 'woocommerce_order_status_changed', array( $other, 'on_order' ), 10, 1 );
+	if ( getenv( 'CV_T_NO_KIT' ) ) {
+		return array( null, null, $other );
+	}
+	$order = new CKWC_Order();
+	$cart  = new CKWC_Abandoned_Cart();
+	add_action( 'woocommerce_checkout_update_order_meta', array( $order, 'maybe_subscribe_customer' ), 99999, 1 );
+	add_action( 'woocommerce_order_status_changed', array( $order, 'maybe_subscribe_customer' ), 99999, 3 );
+	add_action( 'woocommerce_order_status_changed', array( $order, 'send_purchase_data_action' ), 99999, 3 );
+	add_action( 'wp_ajax_nopriv_ckwc_abandoned_cart_email', array( $cart, 'store_abandoned_cart_email' ), 10, 1 );
+	add_action( 'woocommerce_checkout_order_processed', array( $cart, 'clear_abandoned_cart' ), 10, 3 );
+	return array( $order, $cart, $other );
+}
+function cv_t_run_kit_hooks( $order_id ) {
+	do_action( 'woocommerce_checkout_update_order_meta', $order_id );
+	do_action( 'woocommerce_order_status_changed', $order_id, 'pending', 'processing' );
+	do_action( 'wp_ajax_nopriv_ckwc_abandoned_cart_email' );
+	do_action( 'woocommerce_checkout_order_processed', $order_id, array(), null );
+}
+
+// The checkout's admin-ajax call: the test id comes from the request.
+$GLOBALS['cv_t_ajax']                                 = true;
+$_REQUEST                                             = array( CheckView::PARAM_TEST_ID => TEST_UUID );
+$GLOBALS['cv_t_options'][ 'disable_actions_' . TEST_UUID ] = 'true';
+Checkview_Admin_Logs::$lines                          = array();
+
+list( $kit_order, $kit_cart, $other ) = cv_t_boot_kit();
+$woo                                  = cv_t_new_helper();
+$woo->checkview_kit_killswitch();
+cv_t_run_kit_hooks( $held_id );
+if ( getenv( 'CV_T_NO_KIT' ) ) {
+	cv_t_check( 'a store without Kit: nothing is removed or logged', array( 'woocommerce_order_status_changed:' . $held_id ) === $other->calls && ! cv_t_logged( 'Kit kill-switch' ) );
+} else {
+	cv_t_check( 'a test request with Disable Actions on: no Kit callback runs', array() === $kit_order->calls && array() === $kit_cart->calls );
+	cv_t_check( 'another plugin on the same hook still runs', array( 'woocommerce_order_status_changed:' . $held_id ) === $other->calls );
+	cv_t_check( 'the removal is logged with the count and the test', cv_t_logged( 'Kit kill-switch: removed 5 Kit for WooCommerce hook callback(s) for test [' . TEST_UUID . ']' ) );
+
+	// Same request shape, Disable Actions off for that test.
+	unset( $GLOBALS['cv_t_options'][ 'disable_actions_' . TEST_UUID ] );
+	list( $kit_order, $kit_cart ) = cv_t_boot_kit();
+	$woo->checkview_kit_killswitch();
+	cv_t_run_kit_hooks( $held_id );
+	cv_t_check( 'a test with Disable Actions off: Kit runs as before', array( 'subscribe:' . $held_id, 'subscribe:' . $held_id, 'purchase:' . $held_id ) === $kit_order->calls && array( 'email', 'clear:' . $held_id ) === $kit_cart->calls );
+
+	// The kill switch.
+	$GLOBALS['cv_t_options'][ 'disable_actions_' . TEST_UUID ] = 'true';
+	$GLOBALS['cv_t_options']['cv_suppression_kill_switch']   = 'true';
+	list( $kit_order ) = cv_t_boot_kit();
+	$woo->checkview_kit_killswitch();
+	cv_t_run_kit_hooks( $real_id );
+	cv_t_check( 'the kill switch leaves Kit alone', 3 === count( $kit_order->calls ) );
+	unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
+
+	// Not a test request: a front-end request with no CHECKVIEW_TEST_ID.
+	$GLOBALS['cv_t_ajax'] = false;
+	list( $kit_order ) = cv_t_boot_kit();
+	$woo->checkview_kit_killswitch();
+	cv_t_run_kit_hooks( $real_id );
+	cv_t_check( 'a request that is not a test leaves Kit alone', 3 === count( $kit_order->calls ) );
+}
+$GLOBALS['cv_t_ajax'] = false;
+$_REQUEST             = array();
+unset( $GLOBALS['cv_t_options'][ 'disable_actions_' . TEST_UUID ] );
+
 /* ---- MyWorks Sync for QuickBooks Online --------------------------------- */
 
 if ( getenv( 'CV_T_NO_MYWORKS' ) ) {
@@ -574,6 +766,21 @@ cv_t_check( 'outside a test request, finding no MyWorks callbacks is not logged'
 define( 'CHECKVIEW_TEST_ID', TEST_UUID );
 $woo->checkview_guard_myworks_order_hooks();
 cv_t_check( 'in a test request it is logged once per request', cv_t_logged( 'MyWorks Sync: no order callbacks found to guard for test [' . TEST_UUID . ']' ) && array() === $GLOBALS['wp_filter'] );
+
+/* ---- Kit purchase record written by the test-order stamper -------------- */
+
+echo "\nKit for WooCommerce: the test-order stamper writes Kit's record with the suppression record\n";
+$stamp = new ReflectionMethod( 'Checkview_Woo_Automated_Testing', 'checkview_stamp_suppression' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$stamp->setAccessible( true ); // Private methods need it before PHP 8.1.
+}
+$GLOBALS['cv_t_options'][ 'disable_actions_' . TEST_UUID ] = 'true';
+$order = new CV_T_Order( array( 'meta' => array( CheckView::PARAM_TEST_ID => TEST_UUID ) ), 0 );
+cv_t_check( 'the stamper records the suppression', true === $stamp->invoke( cv_t_new_helper(), $order ) && TEST_UUID === $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) );
+cv_t_check( $kit_on ? 'and Kit\'s purchase record on the same object' : 'a store without Kit: no Kit record', $kit_on === ( 'yes' === $order->get_meta( 'ckwc_purchase_data_sent' ) && array_key_exists( 'ckwc_purchase_data_id', $order->data['meta'] ) ) );
+unset( $GLOBALS['cv_t_options'][ 'disable_actions_' . TEST_UUID ] );
+$order = new CV_T_Order( array( 'meta' => array( CheckView::PARAM_TEST_ID => TEST_UUID ) ), 0 );
+cv_t_check( 'Disable Actions off: neither is written', false === $stamp->invoke( cv_t_new_helper(), $order ) && array( CheckView::PARAM_TEST_ID => TEST_UUID ) === $order->data['meta'] );
 
 echo "\n";
 $GLOBALS['cv_t_done'] = true;
