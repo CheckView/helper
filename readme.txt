@@ -208,8 +208,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Changelog ==
 
 = 2.6.6 =
-* WooCommerce: A checkout test no longer risks leaving Stripe in test mode. CheckView puts Stripe in test mode for its own test visits only. If the Stripe plugin saved its settings during one of those visits (for example when a Stripe update adds a payment method and the plugin refreshes its settings on the next storefront visit), test mode was saved with them and the store could not take real payments until someone switched it back. The store's real Stripe mode is now kept whenever the settings are saved during a test.
-* WooCommerce: The same now applies to the Simple Cloudflare Turnstile list of skipped payment methods, which CheckView adjusts during a test.
+* WooCommerce: URGENT for stores that use the WooCommerce Stripe Gateway plugin, version 11.3.0 (released December 8th, 2026) or later. Please update now. A CheckView checkout test could leave the store's Stripe in test mode. In test mode the store cannot take real payments until someone switches it back. CheckView puts Stripe in test mode for its own test visits only. Stripe Gateway 11.3.0 began refreshing its saved payment method list during ordinary storefront visits. On a CheckView test visit that refresh saved test mode along with it. The store's real Stripe mode is now kept whenever the settings are saved during a test.
+* WooCommerce: Every checkout test can switch Stripe to test mode until you update. Open WooCommerce > Settings > Payments after the update. If Stripe shows "Test mode" and you did not set that, switch test mode off in the Stripe settings.
+* WooCommerce: The same protection now covers the Simple Cloudflare Turnstile list of skipped payment methods. CheckView adjusts that list during a test.
 
 = 2.6.5 =
 * WooCommerce: When a test runs with Disable Actions on, its order is now held back from webhooks and Mailchimp until CheckView deletes it, not only while the test is running, and the MailerLite block no longer lapses after a day. Before, another plugin saving the order shortly after the test (a background job, for example) could still send it to a connected system such as an order-management or shipping service. The "Order updated" webhook for a pending order that the checkout reuses is now held back too.
@@ -741,6 +742,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.6 =
+Urgent for WooCommerce stores using the Stripe Gateway plugin (11.3.0 or later): a CheckView checkout test could leave Stripe in test mode and stop real payments. Update now and then check that Stripe is not in test mode.
 
 = 2.6.5 =
 With Disable Actions on, test orders are no longer sent to webhooks or Mailchimp when another plugin saves them after the test ends.
