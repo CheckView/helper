@@ -286,7 +286,11 @@ cv_t_stripe_plugin_saves();
 cv_t_check( 'and a later save still keeps the stored mode', 'no' === cv_t_stored( 'woocommerce_stripe_settings' )['testmode'] );
 
 // Settings stored as something other than an array do not break the request.
-cv_t_check( 'stored settings that are not an array read as test mode', array( 'testmode' => 'yes' ) === Checkview_Woo_Automated_Testing::checkview_force_stripe_test_mode( '' ) );
+cv_t_request( array( 'woocommerce_stripe_settings' => '' ) );
+cv_t_force_stripe();
+cv_t_check( 'stored settings that are not an array read as test mode', array( 'testmode' => 'yes' ) === get_option( 'woocommerce_stripe_settings' ) );
+cv_t_stripe_plugin_saves();
+cv_t_check( 'and a save then stores no mode', is_array( cv_t_stored( 'woocommerce_stripe_settings' ) ) && ! array_key_exists( 'testmode', cv_t_stored( 'woocommerce_stripe_settings' ) ) );
 
 // A non-array value passes through.
 cv_t_check( 'a non-array value being saved is left alone', 'x' === Checkview_Woo_Automated_Testing::checkview_restore_stripe_test_mode( 'x', LIVE_SETTINGS ) );
