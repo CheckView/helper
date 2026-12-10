@@ -2,7 +2,8 @@
 /**
  * Tests that the requests of a CheckView test running with Disable Actions
  * on switch off the server-side ad events of Facebook for WooCommerce,
- * PixelYourSite and Pinterest for WooCommerce, and that every other request
+ * PixelYourSite, Pinterest for WooCommerce and Meta Pixel for WordPress, and
+ * that every other request
  * leaves those plugins as they are.
  *
  * Self-contained: WordPress is stubbed below, so this runs with plain PHP
@@ -234,6 +235,7 @@ function cv_t_answers() {
 		'pys_skip'           => apply_filters( 'pys_rest_skip_bot_events', false, null ),
 		'pys_disable_send'   => apply_filters( 'pys_disable_server_event_filter', false ),
 		'pinterest_capi'     => apply_filters( 'woocommerce_pinterest_disable_conversions_api_user_consent', false ),
+		'meta_pixel_held'    => array() === apply_filters( 'before_conversions_api_event_sent', array( 'PageView' ) ),
 	);
 }
 function cv_t_all( array $answers, $expected ) {
@@ -277,7 +279,7 @@ cv_t_request( TEST_UUID, array( 'disable_actions' => 'true' ) );
 cv_t_check( 'first request (setting only in the URL): all switches are on', cv_t_all( cv_t_answers(), true ) );
 cv_t_check( 'the marker for later requests is written once', 1 === $GLOBALS['cv_t_transient_writes'] && 1 === get_transient( 'checkview_mute_ad_events_' . TEST_UUID ) );
 do_action( 'shutdown' );
-cv_t_check( 'one log line names the three plugins and the test', 1 === count( Checkview_Admin_Logs::$lines ) && cv_t_logged( 'Facebook for WooCommerce, PixelYourSite, Pinterest for WooCommerce for test [' . TEST_UUID . ']' ) );
+cv_t_check( 'one log line names the four plugins and the test', 1 === count( Checkview_Admin_Logs::$lines ) && cv_t_logged( 'Facebook for WooCommerce, PixelYourSite, Pinterest for WooCommerce, Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
 
 // A later request of the test: options set, nothing in the URL.
 cv_t_test_started( TEST_UUID );
@@ -425,6 +427,41 @@ cv_t_request( OTHER_UUID );
 add_action( 'wp_ajax_pys_openai_api_event', $handler, 10, 0 );
 do_action( 'wp_ajax_pys_openai_api_event' );
 cv_t_check( 'any other request: the OpenAI AJAX handler runs as usual', array( 'wp_ajax_pys_openai_api_event' ) === $handled );
+
+/* ---- Meta Pixel for WordPress ------------------------------------------- */
+
+echo "\nMeta Pixel for WordPress\n";
+
+$events = array( 'Purchase', 'AddToCart' );
+
+cv_t_request( TEST_UUID );
+cv_t_check( 'held test request: the send gets an empty list, so nothing is sent', array() === apply_filters( 'before_conversions_api_event_sent', $events ) );
+do_action( 'shutdown' );
+cv_t_check( 'the log line names Meta Pixel', cv_t_logged( 'Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
+
+cv_t_request( OTHER_UUID );
+cv_t_check( 'any other request: the events are sent as they are', $events === apply_filters( 'before_conversions_api_event_sent', $events ) );
+
+cv_t_request( TEST_UUID );
+cv_t_check( 'an empty list stays empty and is not logged as held', array() === apply_filters( 'before_conversions_api_event_sent', array() ) );
+do_action( 'shutdown' );
+cv_t_check( 'no log line for it', array() === Checkview_Admin_Logs::$lines );
+
+// The page's own events, handed to the plugin's background request.
+$launched = array();
+cv_t_request( TEST_UUID );
+add_action( 'send_server_events', $launch, 10, 1 );
+do_action( 'send_server_events', $events, 2 );
+cv_t_check( 'held test request: nothing is handed to the background request', array() === $launched );
+do_action( 'send_server_events', array( 'PageView' ), 1 );
+cv_t_check( 'a second hand-over in the same request (the footer) is stopped too', array() === $launched );
+do_action( 'shutdown' );
+cv_t_check( 'it is logged', cv_t_logged( 'Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
+
+cv_t_request( OTHER_UUID );
+add_action( 'send_server_events', $launch, 10, 1 );
+do_action( 'send_server_events', $events, 2 );
+cv_t_check( 'any other request: the hand-over runs as usual', array( 'send_server_events' ) === $launched );
 
 /* ---- Test id from the constant (last: a constant cannot be removed) ------ */
 

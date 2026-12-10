@@ -24,7 +24,8 @@ if ( ! defined( 'WPINC' ) ) {
  * for the requests of a test that runs with Disable Actions on.
  *
  * Checked against Facebook for WooCommerce 3.7.9, PixelYourSite 11.4.8 (and
- * 11.4.0 for the older hand-over path) and Pinterest for WooCommerce 1.6.4.
+ * 11.4.0 for the older hand-over path), Pinterest for WooCommerce 1.6.4 and
+ * Meta Pixel for WordPress 5.2.2.
  *
  * What is covered depends on the plugin's version:
  *   - Facebook for WooCommerce 3.3.0 and later: every Conversions API send.
@@ -38,6 +39,9 @@ if ( ! defined( 'WPINC' ) ) {
  *   - Pinterest for WooCommerce 1.6.3 and later: every Conversions API
  *     event. Before 1.6.3 the only switch turns its tracking off, so the
  *     test's pages also carry no Pinterest tag.
+ *   - Meta Pixel for WordPress: every Conversions API send from the test's
+ *     requests, and the events it would hand to a background request of its
+ *     own (which carries no CheckView signature) are not handed over.
  *
  * Only the requests of the test itself are covered. An event a plugin sends
  * later from a scheduled job is not. Nothing is held when the test id of a
@@ -133,6 +137,17 @@ class Checkview_Ad_Event_Mute {
 		// Versions before 1.6.3 have no such switch: turn tracking off there.
 		// It asks once, on `wp_loaded`.
 		add_filter( 'woocommerce_pinterest_disable_tracking', array( $this, 'pinterest_tracking_disabled' ), PHP_INT_MAX );
+
+		// Meta Pixel for WordPress: every Conversions API send goes through
+		// one method that asks this first and sends nothing when it gets an
+		// empty list (checked in 5.2.2). That covers the events its browser
+		// script posts back to the server (consent release, Open Bridge).
+		add_filter( 'before_conversions_api_event_sent', array( $this, 'hold_meta_pixel' ), PHP_INT_MAX );
+		// The events of the page itself are handed to a background request
+		// of its own, which carries no CheckView signature, so it is not a
+		// test request and would send them. Stop the hand-over in the test
+		// request, as for PixelYourSite above.
+		add_action( 'send_server_events', array( $this, 'drop_meta_pixel_hand_over' ), PHP_INT_MIN, 0 );
 
 		add_action( 'shutdown', array( $this, 'log_held' ), PHP_INT_MAX );
 	}
@@ -373,6 +388,44 @@ class Checkview_Ad_Event_Mute {
 		$this->held['Pinterest for WooCommerce'] = true;
 
 		return true;
+	}
+
+	/**
+	 * Meta Pixel for WordPress: send no Conversions API events from a held
+	 * test request.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $events The events about to be sent.
+	 * @return mixed An empty list for a held test request, the incoming value
+	 *               otherwise.
+	 */
+	public function hold_meta_pixel( $events ) {
+		if ( empty( $events ) || ! $this->is_muted() ) {
+			return $events;
+		}
+
+		$this->held['Meta Pixel for WordPress'] = true;
+
+		return array();
+	}
+
+	/**
+	 * Meta Pixel for WordPress: in a held test request, stop its events from
+	 * being handed to its background request. Runs first on the hand-over
+	 * action and takes every listener off it for the rest of this request.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function drop_meta_pixel_hand_over() {
+		if ( ! $this->is_muted() ) {
+			return;
+		}
+
+		remove_all_actions( current_filter() );
+		$this->held['Meta Pixel for WordPress'] = true;
 	}
 
 	/**
