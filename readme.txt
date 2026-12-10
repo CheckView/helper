@@ -750,7 +750,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Upgrade Notice ==
 
 = 2.6.7 =
-ShipStation now skips test orders. With Disable Actions on, test orders also stay out of AvaTax and QuickBooks sync. Facebook, PixelYourSite and Pinterest no longer report the test to ad platforms from your server. Updating from 2.6.5 or earlier with Stripe? Check Stripe is not in test mode.
+ShipStation now skips test orders. With Disable Actions on, test orders also stay out of AvaTax and QuickBooks sync and are not reported to ad platforms from your server by Facebook, PixelYourSite or Pinterest. Updating from 2.6.5 or earlier with Stripe? Check Stripe is not in test mode.
 
 = 2.6.6 =
 Urgent for WooCommerce stores on Stripe Gateway 11.3.0 or later: a change in that version of the Stripe plugin lets a CheckView checkout test leave Stripe in test mode and stop real payments. Update now and then check that Stripe is not in test mode.
