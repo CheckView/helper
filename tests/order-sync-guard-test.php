@@ -518,6 +518,16 @@ $child = new CV_T_Order( array( 'meta' => array(), 'parent' => $open_id ), 0 );
 $woo->checkview_inherit_suppression_from_parent( $child );
 cv_t_check( 'a sub-order of a test that ran with Disable Actions off: no Kit record', '' === $child->get_meta( 'ckwc_purchase_data_sent' ) );
 
+$other_test = new CV_T_Order( array( 'meta' => array( CheckView::PARAM_TEST_ID => OTHER_UUID ), 'parent' => $held_id ), 0 );
+$woo->checkview_inherit_suppression_from_parent( $other_test );
+cv_t_check( 'a sub-order carrying another test\'s stamp is left as it is', array( CheckView::PARAM_TEST_ID => OTHER_UUID ) === $other_test->data['meta'] );
+
+$GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
+$child = new CV_T_Order( array( 'meta' => array(), 'parent' => $held_id ), 0 );
+cv_t_new_helper()->checkview_inherit_suppression_from_parent( $child );
+cv_t_check( 'kill switch on: stamp and record are copied, Kit\'s record is not', TEST_UUID === $child->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) && '' === $child->get_meta( 'ckwc_purchase_data_sent' ) );
+unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
+
 echo "\nKit for WooCommerce: kill-switch for the test's own requests\n";
 /** Kit's callbacks plus another plugin's, as Kit 2.2.6 registers them. */
 function cv_t_boot_kit() {

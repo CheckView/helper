@@ -3046,6 +3046,8 @@ class Checkview_Woo_Automated_Testing {
 	 * existing order given that parent on this save, and for a sub-order a
 	 * plugin already copied the parent's test id onto. In that test's own
 	 * front-end request the test-mode stampers handle sub-orders instead.
+	 * Kit's purchase record goes with the suppression record, also when only
+	 * that is missing (see `checkview_kit_mark_purchase_sent()`).
 	 *
 	 * @since 2.6.5
 	 *
