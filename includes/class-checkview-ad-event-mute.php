@@ -1,0 +1,303 @@
+<?php
+/**
+ * Checkview_Ad_Event_Mute class
+ *
+ * @since 2.6.7
+ *
+ * @package CheckView
+ * @subpackage CheckView/includes
+ */
+
+if ( ! defined( 'WPINC' ) ) {
+	die;
+}
+
+/**
+ * Keeps a CheckView test from being reported to ad platforms by the site's
+ * server.
+ *
+ * The test runner already blocks ad scripts in the browser. These plugins
+ * also report from the server (Meta Conversions API and the like), which the
+ * browser never sees: a test checkout was reported to Meta as a real
+ * Purchase. Each plugin has its own switch for "do not report this request",
+ * made for consent tools and crawlers. This class turns those switches on
+ * for the requests of a test that runs with Disable Actions on.
+ *
+ * Checked against Facebook for WooCommerce 3.7.9, PixelYourSite 11.4.8 (and
+ * 11.4.0 for the older hand-over path) and Pinterest for WooCommerce 1.6.4.
+ *
+ * Only the requests of the test itself are covered. An event a plugin sends
+ * later from a scheduled job is not.
+ *
+ * Created only for a signed CheckView request (`CheckView::is_bot()`), so an
+ * ordinary visitor never runs any of this.
+ *
+ * @since 2.6.7
+ */
+class Checkview_Ad_Event_Mute {
+
+	/**
+	 * How long the "this test holds back ad events" marker lives. A test is
+	 * over well inside this.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var int
+	 */
+	const MARKER_TTL = 7200;
+
+	/**
+	 * True once this request is known to belong to a test that holds back
+	 * integrations. Never set back to false: the per-test options are deleted
+	 * when the test completes, at `shutdown`, while the plugins are still
+	 * sending.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var bool
+	 */
+	private $muted = false;
+
+	/**
+	 * Test id this request was muted for.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var string
+	 */
+	private $test_id = '';
+
+	/**
+	 * Plugins whose switch was used in this request (label => true).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var array<string, true>
+	 */
+	private $held = array();
+
+	/**
+	 * Adds the switches. Each callback decides when the plugin asks, because
+	 * the plugins ask at different times (from `init` to `shutdown`).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function register() {
+		// Facebook for WooCommerce: every Conversions API send asks this first
+		// (`send_api_event()`, since 3.3.0).
+		add_filter( 'wc_facebook_is_crawler_request', array( $this, 'hold_facebook_for_woocommerce' ), PHP_INT_MAX );
+		// Versions before 3.3.0 have no such switch: turn the whole tracker
+		// off there. It asks once, when it is built on `init`.
+		add_filter( 'facebook_for_woocommerce_integration_pixel_enabled', array( $this, 'facebook_for_woocommerce_pixel_enabled' ), PHP_INT_MAX );
+
+		// PixelYourSite. Newer versions ask `pys_rest_skip_bot_events`
+		// wherever server events are queued or sent (11.4.8 does; 11.4.0 does
+		// not have it). Every version asks `pys_disable_server_event_filter`
+		// right before a send in the same request.
+		add_filter( 'pys_rest_skip_bot_events', array( $this, 'hold_pixelyoursite' ), PHP_INT_MAX );
+		add_filter( 'pys_disable_server_event_filter', array( $this, 'hold_pixelyoursite' ), PHP_INT_MAX );
+		// Versions without the first switch hand page-view events to a
+		// background request of their own, which is not a test request and
+		// would send them. Stop the hand-over in the test request.
+		add_action( 'pys_send_server_event', array( $this, 'drop_pixelyoursite_hand_over' ), PHP_INT_MIN, 0 );
+		add_action( 'pys_send_openai_server_event', array( $this, 'drop_pixelyoursite_hand_over' ), PHP_INT_MIN, 0 );
+
+		// Pinterest for WooCommerce: tracking is set up on `wp_loaded`; the
+		// Conversions API asks again for every event (since 1.6.3).
+		add_filter( 'woocommerce_pinterest_disable_tracking', array( $this, 'hold_pinterest' ), PHP_INT_MAX );
+		add_filter( 'woocommerce_pinterest_disable_conversions_api_user_consent', array( $this, 'hold_pinterest' ), PHP_INT_MAX );
+
+		add_action( 'shutdown', array( $this, 'log_held' ), PHP_INT_MAX );
+	}
+
+	/**
+	 * Whether this request belongs to a test that holds back integrations.
+	 *
+	 * True when the test's Disable Actions options are set, when this request
+	 * carries the setting itself (the first request of a test asks before the
+	 * options are written), or when an earlier request of the test left the
+	 * marker (requests after the test completed, when the options are gone).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return bool
+	 */
+	public function is_muted() {
+		if ( $this->muted ) {
+			return true;
+		}
+
+		try {
+			if ( get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+				return false;
+			}
+			if ( ! function_exists( 'checkview_get_test_id' ) || ! function_exists( 'checkview_test_suppression_requested' ) ) {
+				return false;
+			}
+
+			$test_id = ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID ) ? CHECKVIEW_TEST_ID : checkview_get_test_id();
+			if ( ! $test_id ) {
+				return false;
+			}
+
+			$marker    = 'checkview_mute_ad_events_' . $test_id;
+			$requested = checkview_test_suppression_requested( $test_id ) || $this->request_asks_to_hold();
+
+			if ( $requested ) {
+				if ( ! get_transient( $marker ) ) {
+					set_transient( $marker, 1, self::MARKER_TTL );
+				}
+			} elseif ( ! get_transient( $marker ) ) {
+				return false;
+			}
+
+			$this->muted   = true;
+			$this->test_id = (string) $test_id;
+
+			return true;
+		} catch ( \Throwable $e ) {
+			// A fault here must never break the page: report as usual.
+			return false;
+		}
+	}
+
+	/**
+	 * Whether this request itself carries Disable Actions (the runner adds
+	 * the setting to the pages it opens).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return bool
+	 */
+	private function request_asks_to_hold() {
+		foreach ( array( 'disable_actions', 'disable_webhooks' ) as $param ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only flag on a signed CheckView request; no nonce possible.
+			if ( isset( $_REQUEST[ $param ] ) && 'true' === sanitize_text_field( wp_unslash( $_REQUEST[ $param ] ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Facebook for WooCommerce: treat a held test request like a crawler, so
+	 * nothing is sent to the Conversions API.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $is_crawler Whether the plugin already sees a crawler.
+	 * @return mixed True for a held test request, the incoming value otherwise.
+	 */
+	public function hold_facebook_for_woocommerce( $is_crawler ) {
+		if ( $is_crawler || ! $this->is_muted() ) {
+			return $is_crawler;
+		}
+
+		$this->held['Facebook for WooCommerce'] = true;
+
+		return true;
+	}
+
+	/**
+	 * Facebook for WooCommerce: switch the tracker off for a held test
+	 * request (the only switch in versions before 3.3.0).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $enabled Whether the pixel is enabled.
+	 * @return mixed False for a held test request, the incoming value otherwise.
+	 */
+	public function facebook_for_woocommerce_pixel_enabled( $enabled ) {
+		// 3.3.0 and later are handled by the crawler switch, which leaves
+		// the rest of the tracker as it is.
+		if ( defined( 'WC_Facebookcommerce::VERSION' )
+			&& version_compare( (string) constant( 'WC_Facebookcommerce::VERSION' ), '3.3.0', '>=' ) ) {
+			return $enabled;
+		}
+
+		if ( ! $enabled || ! $this->is_muted() ) {
+			return $enabled;
+		}
+
+		$this->held['Facebook for WooCommerce'] = true;
+
+		return false;
+	}
+
+	/**
+	 * PixelYourSite: skip server events for a held test request.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $skip Whether the plugin already skips them.
+	 * @return mixed True for a held test request, the incoming value otherwise.
+	 */
+	public function hold_pixelyoursite( $skip ) {
+		if ( $skip || ! $this->is_muted() ) {
+			return $skip;
+		}
+
+		$this->held['PixelYourSite'] = true;
+
+		return true;
+	}
+
+	/**
+	 * PixelYourSite: in a held test request, stop its server events from
+	 * being handed to a background request. Runs first on the hand-over
+	 * action and takes every listener off it for the rest of this request.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function drop_pixelyoursite_hand_over() {
+		if ( ! $this->is_muted() ) {
+			return;
+		}
+
+		remove_all_actions( current_filter() );
+		$this->held['PixelYourSite'] = true;
+	}
+
+	/**
+	 * Pinterest for WooCommerce: no tracking and no Conversions API events
+	 * for a held test request.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $disabled Whether the plugin already holds them back.
+	 * @return mixed True for a held test request, the incoming value otherwise.
+	 */
+	public function hold_pinterest( $disabled ) {
+		if ( $disabled || ! $this->is_muted() ) {
+			return $disabled;
+		}
+
+		$this->held['Pinterest for WooCommerce'] = true;
+
+		return true;
+	}
+
+	/**
+	 * Writes one log line per request that held something back.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function log_held() {
+		if ( empty( $this->held ) || ! class_exists( 'Checkview_Admin_Logs' ) ) {
+			return;
+		}
+
+		Checkview_Admin_Logs::add(
+			'ip-logs',
+			'Ad events: held back server-side events of ' . implode( ', ', array_keys( $this->held ) ) . ' for test [' . $this->test_id . '].'
+		);
+		$this->held = array();
+	}
+}
