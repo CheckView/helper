@@ -9,10 +9,30 @@
  * (8.0+) from the plugin root:
  *
  *     php tests/ad-event-mute-test.php
- *     CV_T_OLD_FACEBOOK=1 php tests/ad-event-mute-test.php
+ *     CV_T_OLD_VERSIONS=1 php tests/ad-event-mute-test.php
  *
  * The second form is a store on Facebook for WooCommerce older than 3.3.0
- * (a class constant cannot change, so it is a separate run).
+ * and Pinterest for WooCommerce older than 1.6.3 (a constant cannot change,
+ * so it is a separate run).
+ *
+ * The filters are called by hand here. Where each plugin asks them:
+ *   - wc_facebook_is_crawler_request: facebook-for-woocommerce,
+ *     facebook-commerce-events-tracker.php, is_crawler_request(), called
+ *     first in send_api_event().
+ *   - facebook_for_woocommerce_integration_pixel_enabled: same file,
+ *     is_pixel_enabled(), asked in the constructor.
+ *   - facebook_release_signals (AJAX): includes/Events/ReleaseSignalsAjax.php.
+ *   - pys_rest_skip_bot_events: pixelyoursite, includes/class-pys.php,
+ *     skip_server_events_for_bot().
+ *   - pys_disable_server_event_filter: modules/facebook/facebook-server.php,
+ *     sendEvent(). pys_send_server_event: same file, sendEventsAsync().
+ *   - woocommerce_pinterest_disable_conversions_api_user_consent:
+ *     pinterest-for-woocommerce, src/Tracking.php, track_event().
+ *   - woocommerce_pinterest_disable_tracking: class-pinterest-for-woocommerce.php,
+ *     init_tracking().
+ *
+ * Not covered here: that the class is only built for a signed CheckView
+ * request (wiring in class-checkview.php).
  *
  * Exits non-zero when any assertion fails.
  *
@@ -114,6 +134,19 @@ function sanitize_text_field( $value ) {
 function wp_unslash( $value ) {
 	return $value;
 }
+/** wp_send_json_error() ends the request; here it throws so the test can go on. */
+class CV_T_Request_Ended extends Exception {
+	public $data;
+	public $status;
+	public function __construct( $data, $status ) {
+		parent::__construct( 'request ended' );
+		$this->data   = $data;
+		$this->status = $status;
+	}
+}
+function wp_send_json_error( $data = null, $status = null ) {
+	throw new CV_T_Request_Ended( $data, $status );
+}
 
 class Checkview_Admin_Logs {
 	public static $lines = array();
@@ -135,15 +168,17 @@ function checkview_test_suppression_requested( $test_id ) {
 	return get_option( 'disable_webhooks_' . $test_id ) === 'true' || get_option( 'disable_actions_' . $test_id ) === 'true';
 }
 
-/** Facebook for WooCommerce, as far as its version goes. */
-if ( getenv( 'CV_T_OLD_FACEBOOK' ) ) {
+/** Facebook for WooCommerce and Pinterest for WooCommerce, as far as their versions go. */
+if ( getenv( 'CV_T_OLD_VERSIONS' ) ) {
 	class WC_Facebookcommerce {
 		const VERSION = '3.2.10';
 	}
+	define( 'PINTEREST_FOR_WOOCOMMERCE_VERSION', '1.6.2' );
 } else {
 	class WC_Facebookcommerce {
 		const VERSION = '3.7.9';
 	}
+	define( 'PINTEREST_FOR_WOOCOMMERCE_VERSION', '1.6.4' );
 }
 
 /* ---- Code under test ---------------------------------------------------- */
@@ -189,7 +224,6 @@ function cv_t_answers() {
 		'facebook_crawler'   => apply_filters( 'wc_facebook_is_crawler_request', false, 'Mozilla/5.0' ),
 		'pys_skip'           => apply_filters( 'pys_rest_skip_bot_events', false, null ),
 		'pys_disable_send'   => apply_filters( 'pys_disable_server_event_filter', false ),
-		'pinterest_tracking' => apply_filters( 'woocommerce_pinterest_disable_tracking', false ),
 		'pinterest_capi'     => apply_filters( 'woocommerce_pinterest_disable_conversions_api_user_consent', false ),
 	);
 }
@@ -210,7 +244,7 @@ function cv_t_logged( $needle ) {
 	return false;
 }
 
-$old_facebook = (bool) getenv( 'CV_T_OLD_FACEBOOK' );
+$old_versions = (bool) getenv( 'CV_T_OLD_VERSIONS' );
 
 /* ---- Requests that must not be touched ---------------------------------- */
 
@@ -267,11 +301,45 @@ cv_t_request( TEST_UUID );
 $GLOBALS['cv_t_lookup_throws'] = true;
 cv_t_check( 'a failing lookup leaves every plugin alone (no error escapes)', cv_t_all( cv_t_answers(), false ) );
 
-cv_t_request( TEST_UUID );
+cv_t_request( TEST_UUID, array( 'disable_webhooks' => 'true' ) );
+cv_t_check( 'disable_webhooks=true in the URL turns the switches on as well', cv_t_all( cv_t_answers(), true ) );
+
+cv_t_request( OTHER_UUID );
 cv_t_check(
-	'an answer a plugin or consent tool already gave is kept',
-	true === apply_filters( 'wc_facebook_is_crawler_request', true, 'crawler' ) && true === apply_filters( 'woocommerce_pinterest_disable_tracking', true )
+	'an answer a plugin or consent tool already gave is kept, and is not logged as held',
+	true === apply_filters( 'wc_facebook_is_crawler_request', true, 'crawler' )
+		&& true === apply_filters( 'woocommerce_pinterest_disable_tracking', true )
+		&& true === apply_filters( 'pys_rest_skip_bot_events', true, null )
+		&& true === apply_filters( 'woocommerce_pinterest_disable_conversions_api_user_consent', true )
 );
+do_action( 'shutdown' );
+cv_t_check( 'a request that held nothing writes no log line', array() === Checkview_Admin_Logs::$lines );
+
+/* ---- Facebook for WooCommerce: events the browser kept back until consent */
+
+echo "\nFacebook for WooCommerce, events released after consent\n";
+
+$handled = array();
+$handler = function () use ( &$handled ) {
+	$handled[] = current_filter();
+};
+
+cv_t_request( TEST_UUID );
+add_action( 'wp_ajax_nopriv_facebook_release_signals', $handler, 10, 0 );
+$ended = null;
+try {
+	do_action( 'wp_ajax_nopriv_facebook_release_signals' );
+} catch ( CV_T_Request_Ended $e ) {
+	$ended = $e;
+}
+cv_t_check( 'held test request: answered "Signals are held." with 403, as the plugin does without consent', $ended && 403 === $ended->status && array( 'message' => 'Signals are held.' ) === $ended->data );
+cv_t_check( 'the plugin handler that would send them never runs', array() === $handled );
+cv_t_check( 'it is logged, although the request ends there', cv_t_logged( 'Facebook for WooCommerce for test [' . TEST_UUID . ']' ) );
+
+cv_t_request( OTHER_UUID );
+add_action( 'wp_ajax_facebook_release_signals', $handler, 10, 0 );
+do_action( 'wp_ajax_facebook_release_signals' );
+cv_t_check( 'any other request: the plugin handler runs as usual', array( 'wp_ajax_facebook_release_signals' ) === $handled );
 
 /* ---- Facebook for WooCommerce before 3.3.0 ------------------------------ */
 
@@ -279,7 +347,7 @@ echo "\nFacebook for WooCommerce tracker switch (versions before 3.3.0 only)\n";
 
 cv_t_request( TEST_UUID );
 $enabled = apply_filters( 'facebook_for_woocommerce_integration_pixel_enabled', true );
-if ( $old_facebook ) {
+if ( $old_versions ) {
 	cv_t_check( '3.2.10, held test request: the tracker is switched off', false === $enabled );
 	cv_t_request( OTHER_UUID );
 	cv_t_check( '3.2.10, any other request: the tracker stays on', true === apply_filters( 'facebook_for_woocommerce_integration_pixel_enabled', true ) );
@@ -288,6 +356,20 @@ if ( $old_facebook ) {
 }
 cv_t_request( TEST_UUID );
 cv_t_check( 'a store that switched the tracker off keeps it off', false === apply_filters( 'facebook_for_woocommerce_integration_pixel_enabled', false ) );
+
+/* ---- Pinterest for WooCommerce before 1.6.3 ----------------------------- */
+
+echo "\nPinterest for WooCommerce tracking switch (versions before 1.6.3 only)\n";
+
+cv_t_request( TEST_UUID );
+$disabled = apply_filters( 'woocommerce_pinterest_disable_tracking', false );
+if ( $old_versions ) {
+	cv_t_check( '1.6.2, held test request: tracking is switched off', true === $disabled );
+	cv_t_request( OTHER_UUID );
+	cv_t_check( '1.6.2, any other request: tracking stays on', false === apply_filters( 'woocommerce_pinterest_disable_tracking', false ) );
+} else {
+	cv_t_check( '1.6.4, held test request: the tag stays (the per-event switch does the work)', false === $disabled );
+}
 
 /* ---- PixelYourSite hand-over to its background request ------------------ */
 
@@ -313,6 +395,16 @@ cv_t_request( OTHER_UUID );
 add_action( 'pys_send_server_event', $launch, 10, 1 );
 do_action( 'pys_send_server_event', array( 'PageView' ) );
 cv_t_check( 'any other request: the hand-over runs as usual', array( 'pys_send_server_event' ) === $launched );
+
+/* ---- Test id from the constant (last: a constant cannot be removed) ------ */
+
+echo "\nTest id\n";
+
+cv_t_request( false );
+cv_t_check( 'a signed request whose test id cannot be read holds nothing', cv_t_all( cv_t_answers(), false ) );
+define( 'CHECKVIEW_TEST_ID', TEST_UUID );
+cv_t_request( false );
+cv_t_check( 'the test id is taken from CHECKVIEW_TEST_ID when the helper has set it', cv_t_all( cv_t_answers(), true ) );
 
 echo "\n";
 $GLOBALS['cv_t_done'] = true;

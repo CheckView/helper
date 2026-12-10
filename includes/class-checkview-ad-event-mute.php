@@ -26,8 +26,21 @@ if ( ! defined( 'WPINC' ) ) {
  * Checked against Facebook for WooCommerce 3.7.9, PixelYourSite 11.4.8 (and
  * 11.4.0 for the older hand-over path) and Pinterest for WooCommerce 1.6.4.
  *
+ * What is covered depends on the plugin's version:
+ *   - Facebook for WooCommerce 3.3.0 and later: every Conversions API send.
+ *     Before 3.3.0 the only switch turns the whole tracker off, so the
+ *     test's pages also carry no Meta pixel.
+ *   - PixelYourSite 11.4.8 and later: every server event of every pixel.
+ *     Before 11.4.8: Meta events, and the page events of Meta and OpenAI
+ *     that it hands to a background request. An OpenAI event it sends
+ *     directly (add to cart) has no switch and is not covered.
+ *   - Pinterest for WooCommerce 1.6.3 and later: every Conversions API
+ *     event. Before 1.6.3 the only switch turns its tracking off, so the
+ *     test's pages also carry no Pinterest tag.
+ *
  * Only the requests of the test itself are covered. An event a plugin sends
- * later from a scheduled job is not.
+ * later from a scheduled job is not. Nothing is held when the test id of a
+ * signed request cannot be read (no parameter, referrer or cookie).
  *
  * Created only for a signed CheckView request (`CheckView::is_bot()`), so an
  * ordinary visitor never runs any of this.
@@ -91,6 +104,10 @@ class Checkview_Ad_Event_Mute {
 		// Versions before 3.3.0 have no such switch: turn the whole tracker
 		// off there. It asks once, when it is built on `init`.
 		add_filter( 'facebook_for_woocommerce_integration_pixel_enabled', array( $this, 'facebook_for_woocommerce_pixel_enabled' ), PHP_INT_MAX );
+		// Events the browser kept back until consent and then posts for the
+		// server to send go straight to the API, past the switch above.
+		add_action( 'wp_ajax_facebook_release_signals', array( $this, 'hold_facebook_release_signals' ), 1, 0 );
+		add_action( 'wp_ajax_nopriv_facebook_release_signals', array( $this, 'hold_facebook_release_signals' ), 1, 0 );
 
 		// PixelYourSite. Newer versions ask `pys_rest_skip_bot_events`
 		// wherever server events are queued or sent (11.4.8 does; 11.4.0 does
@@ -98,16 +115,19 @@ class Checkview_Ad_Event_Mute {
 		// right before a send in the same request.
 		add_filter( 'pys_rest_skip_bot_events', array( $this, 'hold_pixelyoursite' ), PHP_INT_MAX );
 		add_filter( 'pys_disable_server_event_filter', array( $this, 'hold_pixelyoursite' ), PHP_INT_MAX );
-		// Versions without the first switch hand page-view events to a
-		// background request of their own, which is not a test request and
-		// would send them. Stop the hand-over in the test request.
+		// Versions without the first switch hand page events to a background
+		// request of their own. That request carries no CheckView signature,
+		// so it is not a test request and would send them. Stop the
+		// hand-over in the test request.
 		add_action( 'pys_send_server_event', array( $this, 'drop_pixelyoursite_hand_over' ), PHP_INT_MIN, 0 );
 		add_action( 'pys_send_openai_server_event', array( $this, 'drop_pixelyoursite_hand_over' ), PHP_INT_MIN, 0 );
 
-		// Pinterest for WooCommerce: tracking is set up on `wp_loaded`; the
-		// Conversions API asks again for every event (since 1.6.3).
-		add_filter( 'woocommerce_pinterest_disable_tracking', array( $this, 'hold_pinterest' ), PHP_INT_MAX );
+		// Pinterest for WooCommerce: the Conversions API asks this for every
+		// event (since 1.6.3) and the browser tag stays as it is.
 		add_filter( 'woocommerce_pinterest_disable_conversions_api_user_consent', array( $this, 'hold_pinterest' ), PHP_INT_MAX );
+		// Versions before 1.6.3 have no such switch: turn tracking off there.
+		// It asks once, on `wp_loaded`.
+		add_filter( 'woocommerce_pinterest_disable_tracking', array( $this, 'pinterest_tracking_disabled' ), PHP_INT_MAX );
 
 		add_action( 'shutdown', array( $this, 'log_held' ), PHP_INT_MAX );
 	}
@@ -212,9 +232,16 @@ class Checkview_Ad_Event_Mute {
 	 */
 	public function facebook_for_woocommerce_pixel_enabled( $enabled ) {
 		// 3.3.0 and later are handled by the crawler switch, which leaves
-		// the rest of the tracker as it is.
-		if ( defined( 'WC_Facebookcommerce::VERSION' )
-			&& version_compare( (string) constant( 'WC_Facebookcommerce::VERSION' ), '3.3.0', '>=' ) ) {
+		// the rest of the tracker as it is. A version that cannot be read is
+		// left alone too.
+		$version = '';
+		foreach ( array( 'WC_Facebookcommerce::VERSION', 'WC_Facebookcommerce::PLUGIN_VERSION', 'WC_Facebook_Loader::PLUGIN_VERSION' ) as $constant ) {
+			if ( defined( $constant ) ) {
+				$version = (string) constant( $constant );
+				break;
+			}
+		}
+		if ( '' === $version || version_compare( $version, '3.3.0', '>=' ) ) {
 			return $enabled;
 		}
 
@@ -225,6 +252,26 @@ class Checkview_Ad_Event_Mute {
 		$this->held['Facebook for WooCommerce'] = true;
 
 		return false;
+	}
+
+	/**
+	 * Facebook for WooCommerce: in a held test request, answer the browser's
+	 * "send the events I kept back" call the way the plugin does when the
+	 * visitor has not consented, before the plugin's own handler runs.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function hold_facebook_release_signals() {
+		if ( ! $this->is_muted() ) {
+			return;
+		}
+
+		$this->held['Facebook for WooCommerce'] = true;
+		$this->log_held();
+
+		wp_send_json_error( array( 'message' => 'Signals are held.' ), 403 );
 	}
 
 	/**
@@ -264,8 +311,28 @@ class Checkview_Ad_Event_Mute {
 	}
 
 	/**
-	 * Pinterest for WooCommerce: no tracking and no Conversions API events
-	 * for a held test request.
+	 * Pinterest for WooCommerce before 1.6.3: switch tracking off for a held
+	 * test request (the only switch in those versions).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $disabled Whether tracking is already off.
+	 * @return mixed True for a held test request on an old version, the incoming value otherwise.
+	 */
+	public function pinterest_tracking_disabled( $disabled ) {
+		// 1.6.3 and later are handled per event. A version that cannot be
+		// read is left alone too.
+		if ( ! defined( 'PINTEREST_FOR_WOOCOMMERCE_VERSION' )
+			|| version_compare( (string) PINTEREST_FOR_WOOCOMMERCE_VERSION, '1.6.3', '>=' ) ) {
+			return $disabled;
+		}
+
+		return $this->hold_pinterest( $disabled );
+	}
+
+	/**
+	 * Pinterest for WooCommerce: no Conversions API events for a held test
+	 * request.
 	 *
 	 * @since 2.6.7
 	 *
