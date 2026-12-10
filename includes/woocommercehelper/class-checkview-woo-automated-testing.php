@@ -1874,8 +1874,8 @@ class Checkview_Woo_Automated_Testing {
 	 * Returns the IDs of CheckView test orders currently in the store,
 	 * identified by the durable marker set at order creation. Uses two queries
 	 * because WooCommerce offers no single query that ORs a meta key with the
-	 * `payment_method` property. Both are indexed lookups returning the small, short-lived set
-	 * of live test orders.
+	 * `payment_method` property. Both return the small, short-lived set of
+	 * live test orders.
 	 *
 	 * `payment_method` has no index of its own on HPOS stores, so a caller
 	 * that runs often (the ShipStation export switch, once per page of every
@@ -2229,6 +2229,7 @@ class Checkview_Woo_Automated_Testing {
 		}
 
 		global $wp_filter;
+		$guarded = 0;
 		foreach ( array_keys( (array) $wp_filter ) as $hook ) {
 			$hook = (string) $hook;
 			if ( 'woocommerce_payment_complete' !== $hook && 'woocommerce_thankyou' !== $hook
@@ -2240,6 +2241,17 @@ class Checkview_Woo_Automated_Testing {
 			}
 			add_action( $hook, array( $this, 'checkview_myworks_hold_for_test_order' ), PHP_INT_MIN, 1 );
 			add_action( $hook, array( $this, 'checkview_myworks_release' ), PHP_INT_MAX, 0 );
+			++$guarded;
+		}
+
+		// MyWorks is active but none of its order callbacks were found (a
+		// later version may register them elsewhere or later): say so in the
+		// log of a test request, where it matters.
+		if ( 0 === $guarded && defined( 'CHECKVIEW_TEST_ID' ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'MyWorks Sync: no order callbacks found to guard for test [' . CHECKVIEW_TEST_ID . ']. Test orders may reach QuickBooks.'
+			);
 		}
 	}
 

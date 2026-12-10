@@ -189,9 +189,9 @@ function wc_get_order( $id ) {
 /** The two marker queries of checkview_get_test_order_ids(). */
 function wc_get_orders( $query ) {
 	++$GLOBALS['cv_t_list_queries'];
-	$GLOBALS['cv_t_last_query'] = $query;
-	$after                      = isset( $query['date_created'] ) ? (int) ltrim( $query['date_created'], '>' ) : 0;
-	$ids                        = array();
+	$GLOBALS['cv_t_queries'][] = $query;
+	$after                     = isset( $query['date_created'] ) ? (int) ltrim( $query['date_created'], '>' ) : 0;
+	$ids                       = array();
 	foreach ( $GLOBALS['cv_t_db'] as $id => $row ) {
 		if ( ( $row['created'] ?? time() ) <= $after ) {
 			continue;
@@ -211,6 +211,9 @@ function wc_get_orders( $query ) {
 if ( ! getenv( 'CV_T_NO_MYWORKS' ) ) {
 	class MyWorks_WC_QBO_Sync_Admin {
 		public $calls = array();
+		public function myworks_wc_qbo_order_cancelled( $order_id = '' ) {
+			$this->calls[] = 'cancelled:' . $order_id;
+		}
 		public function mw_qbo_wc_order_payment( $order_id = '' ) {
 			$this->calls[] = 'payment:' . $order_id;
 		}
@@ -351,6 +354,7 @@ for ( $i = 0; $i < 50; $i++ ) {
 }
 $GLOBALS['cv_t_list_queries'] = 0;
 $GLOBALS['cv_t_order_loads']  = 0;
+$GLOBALS['cv_t_queries']      = array();
 
 $exported = array();
 foreach ( array_merge( $real_page, array( $held_id, $open_id, $gateway_only, $meta_only ) ) as $id ) {
@@ -364,7 +368,13 @@ cv_t_check( 'a test order with Disable Actions off is skipped too (marker, like 
 cv_t_check( 'an order paid with the CheckView gateway is skipped', ! in_array( $gateway_only, $exported, true ) );
 cv_t_check( 'an order marked payment_made_by = checkview is skipped', ! in_array( $meta_only, $exported, true ) );
 cv_t_check( 'the page cost two list queries and no order loads', 2 === $GLOBALS['cv_t_list_queries'] && 0 === $GLOBALS['cv_t_order_loads'] );
-cv_t_check( 'both list queries only read orders created in the last week', isset( $GLOBALS['cv_t_last_query']['date_created'] ) && abs( (int) ltrim( $GLOBALS['cv_t_last_query']['date_created'], '>' ) - ( time() - WEEK_IN_SECONDS ) ) <= 5 );
+$bounded = array_filter(
+	$GLOBALS['cv_t_queries'],
+	function ( $query ) {
+		return isset( $query['date_created'] ) && abs( (int) ltrim( $query['date_created'], '>' ) - ( time() - WEEK_IN_SECONDS ) ) <= 5;
+	}
+);
+cv_t_check( 'both list queries only read orders created in the last week', 2 === count( $GLOBALS['cv_t_queries'] ) && 2 === count( $bounded ) );
 cv_t_check( 'the skip is written to the CheckView log', cv_t_logged( 'ShipStation: kept test order [' . $held_id . ']' ) );
 cv_t_check( 'a numeric string id is matched', false === $woo->checkview_shipstation_export_order( true, (string) $held_id ) );
 cv_t_check( 'an order another filter already declined stays declined', false === $woo->checkview_shipstation_export_order( false, $real_id ) );
@@ -384,9 +394,16 @@ $GLOBALS['cv_t_list_queries']                          = 0;
 cv_t_check( 'the kill switch exports a test order', true === $woo->checkview_shipstation_export_order( true, $held_id ) && 0 === $GLOBALS['cv_t_list_queries'] );
 unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
 
-$woo = cv_t_new_helper();
-$woo->checkview_exclude_test_orders_from_rest( array(), null );
-cv_t_check( 'the WooCommerce REST list guard still looks at orders of any age', ! isset( $GLOBALS['cv_t_last_query']['date_created'] ) );
+$woo                     = cv_t_new_helper();
+$GLOBALS['cv_t_queries'] = array();
+$rest_args               = $woo->checkview_exclude_test_orders_from_rest( array(), null );
+$unbounded               = array_filter(
+	$GLOBALS['cv_t_queries'],
+	function ( $query ) {
+		return ! isset( $query['date_created'] );
+	}
+);
+cv_t_check( 'the WooCommerce REST list guard still looks at orders of any age (two queries, no date bound)', 2 === count( $GLOBALS['cv_t_queries'] ) && 2 === count( $unbounded ) && in_array( $stale_id, $rest_args['exclude'], true ) );
 
 /* ---- MyWorks Sync for QuickBooks Online --------------------------------- */
 
@@ -421,6 +438,7 @@ function cv_t_boot_myworks( $admin = false ) {
 	add_action( 'woocommerce_payment_complete', array( $mw, 'mw_qbo_wc_order_payment' ) );
 	add_action( 'woocommerce_thankyou', array( $mw, 'myworks_wc_qbo_sync_order_realtime' ), 10, 1 );
 	add_action( 'woocommerce_thankyou', array( $mw, 'two_args' ), 20, 2 );
+	add_action( 'woocommerce_order_status_cancelled', array( $mw, 'myworks_wc_qbo_order_cancelled' ) );
 	if ( $admin ) {
 		add_action( 'woocommerce_order_status_completed', array( $mw, 'myworks_wc_qbo_sync_order_realtime' ), 10, 1 );
 		add_action( 'woocommerce_order_status_packed', array( $mw, 'myworks_wc_qbo_sync_order_realtime' ), 10, 1 );
@@ -541,7 +559,21 @@ cv_t_check( 'admin request: a real order reaches MyWorks on both status hooks', 
 
 list( $woo, $mw, $other ) = cv_t_boot_myworks( false );
 cv_t_check( 'a hook MyWorks is not on gets no guard (status hooks on a storefront request)', array() === cv_t_registered( 'woocommerce_order_status_completed', $woo ) );
+do_action( 'woocommerce_order_status_cancelled', $held_id );
+do_action( 'woocommerce_order_status_cancelled', $real_id );
+cv_t_check( 'the cancel hook MyWorks is on in every request: held for a test order, runs for a real one', array( 'cancelled:' . $real_id ) === $mw->calls );
+
 cv_t_check( 'the guard sits first and last on the hook', array( PHP_INT_MIN . ':checkview_myworks_hold_for_test_order:1', PHP_INT_MAX . ':checkview_myworks_release:0' ) === cv_t_registered( 'woocommerce_thankyou', $woo ) );
+
+// MyWorks active but its order callbacks are not where 3.0.3 puts them.
+cv_t_reset_hooks();
+Checkview_Admin_Logs::$lines = array();
+$woo                         = cv_t_new_helper();
+$woo->checkview_guard_myworks_order_hooks();
+cv_t_check( 'outside a test request, finding no MyWorks callbacks is not logged', ! cv_t_logged( 'no order callbacks found' ) );
+define( 'CHECKVIEW_TEST_ID', TEST_UUID );
+$woo->checkview_guard_myworks_order_hooks();
+cv_t_check( 'in a test request it is logged once per request', cv_t_logged( 'MyWorks Sync: no order callbacks found to guard for test [' . TEST_UUID . ']' ) && array() === $GLOBALS['wp_filter'] );
 
 echo "\n";
 $GLOBALS['cv_t_done'] = true;
