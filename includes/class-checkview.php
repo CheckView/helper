@@ -504,6 +504,7 @@ class CheckView {
 		require_once plugin_dir_path( __DIR__ ) . 'admin/class-checkview-admin-logs.php';
 		require_once plugin_dir_path( __DIR__ ) . 'includes/class-checkview-fatal-capture.php';
 		require_once plugin_dir_path( __DIR__ ) . 'includes/class-checkview-ad-event-mute.php';
+		require_once plugin_dir_path( __DIR__ ) . 'includes/class-checkview-outbound-watch.php';
 		require_once plugin_dir_path( __DIR__ ) . 'admin/settings/class-checkview-admin-settings.php';
 
 		$this->loader = new Checkview_Loader();
@@ -627,6 +628,10 @@ class CheckView {
 			// the test's own requests. Added now, not on `init`: the ad
 			// plugins ask from `init` onwards.
 			( new Checkview_Ad_Event_Mute() )->register();
+
+			// Log which hosts the server calls while it handles the test's
+			// requests. Watches only; changes no request.
+			( new Checkview_Outbound_Watch() )->register();
 
 			do_action( 'checkview_before_init_current_test' );
 
