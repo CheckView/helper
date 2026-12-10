@@ -209,7 +209,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 = 2.6.6 =
 * WooCommerce: URGENT for stores that use the WooCommerce Stripe Gateway plugin, version 11.3.0 (released December 8th, 2026) or later. Please update now. A CheckView checkout test could leave the store's Stripe in test mode. In test mode the store cannot take real payments until someone switches it back. CheckView puts Stripe in test mode for its own test visits only. Stripe Gateway 11.3.0 began refreshing its saved payment method list during ordinary storefront visits. On a CheckView test visit that refresh saved test mode along with it. The store's real Stripe mode is now kept whenever the settings are saved during a test.
-* WooCommerce: Every checkout test can switch Stripe to test mode again until you update. After the update open WooCommerce > Settings > Payments. If Stripe shows "Test mode" and you did not set that, switch test mode off in the Stripe settings.
+* WooCommerce: Every checkout test can switch Stripe to test mode until you update. Open WooCommerce > Settings > Payments after the update. If Stripe shows "Test mode" and you did not set that, switch test mode off in the Stripe settings.
 * WooCommerce: The same protection now covers the Simple Cloudflare Turnstile list of skipped payment methods. CheckView adjusts that list during a test.
 
 = 2.6.5 =
