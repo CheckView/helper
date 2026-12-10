@@ -35,6 +35,18 @@ jobs:
         if: ${{ !cancelled() }}
       - run: php tests/forced-option-save-test.php
         if: ${{ !cancelled() }}
+      - run: php tests/order-sync-guard-test.php
+        if: ${{ !cancelled() }}
+      - run: CV_T_NO_MYWORKS=1 php tests/order-sync-guard-test.php
+        if: ${{ !cancelled() }}
+      - run: php tests/ad-event-mute-test.php
+        if: ${{ !cancelled() }}
+      - run: CV_T_OLD_VERSIONS=1 php tests/ad-event-mute-test.php
+        if: ${{ !cancelled() }}
+      - run: CV_T_NO_VERSIONS=1 php tests/ad-event-mute-test.php
+        if: ${{ !cancelled() }}
+      - run: php tests/outbound-watch-test.php
+        if: ${{ !cancelled() }}
       - run: php tests/opcache-restrict-test.php
         if: ${{ !cancelled() }}
       # Real OPcache: refused, allowed, and allowed for a relative CLI path.
