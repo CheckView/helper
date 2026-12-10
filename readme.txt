@@ -208,8 +208,8 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Changelog ==
 
 = 2.6.6 =
-* WooCommerce: URGENT for stores that use the WooCommerce Stripe Gateway plugin. Please update now. A CheckView checkout test could leave the store's Stripe in test mode. In test mode the store cannot take real payments until someone switches it back. This affects stores on WooCommerce Stripe Gateway 11.3.0 (released December 8th, 2026) or later. CheckView puts Stripe in test mode for its own test visits only. Stripe Gateway 11.3.0 began saving its settings during ordinary page loads and that test mode was saved with them. The store's real Stripe mode is now kept whenever the settings are saved during a test.
-* WooCommerce: If Stripe shows "Test mode" under WooCommerce > Settings > Payments and you did not set that, switch test mode off in the Stripe settings.
+* WooCommerce: URGENT for stores that use the WooCommerce Stripe Gateway plugin, version 11.3.0 (released December 8th, 2026) or later. Please update now. A CheckView checkout test could leave the store's Stripe in test mode. In test mode the store cannot take real payments until someone switches it back. CheckView puts Stripe in test mode for its own test visits only. Stripe Gateway 11.3.0 began refreshing its saved payment method list during ordinary storefront visits. On a CheckView test visit that refresh saved test mode along with it. The store's real Stripe mode is now kept whenever the settings are saved during a test.
+* WooCommerce: Every checkout test can switch Stripe to test mode again until you update. After the update open WooCommerce > Settings > Payments. If Stripe shows "Test mode" and you did not set that, switch test mode off in the Stripe settings.
 * WooCommerce: The same protection now covers the Simple Cloudflare Turnstile list of skipped payment methods. CheckView adjusts that list during a test.
 
 = 2.6.5 =
@@ -744,7 +744,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Upgrade Notice ==
 
 = 2.6.6 =
-Urgent for WooCommerce stores using the Stripe Gateway plugin (11.3.0 or later): a CheckView checkout test could leave Stripe in test mode and stop real payments. Update now and check that Stripe is not in test mode.
+Urgent for WooCommerce stores using the Stripe Gateway plugin (11.3.0 or later): a CheckView checkout test could leave Stripe in test mode and stop real payments. Update now and then check that Stripe is not in test mode.
 
 = 2.6.5 =
 With Disable Actions on, test orders are no longer sent to webhooks or Mailchimp when another plugin saves them after the test ends.
