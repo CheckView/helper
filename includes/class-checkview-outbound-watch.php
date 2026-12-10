@@ -40,7 +40,12 @@ if ( ! defined( 'WPINC' ) ) {
  * like a token (`<id>.m.pipedream.net`) is written as `*`, and a private or
  * reserved IP address as "private address". The token check is a guess by
  * shape: a short id (ten characters, as AWS API Gateway uses) is written in
- * full, and a descriptive label with a digit in it may be written as `*`.
+ * full, and a descriptive label with a digit in it, or a single word of
+ * twenty or more letters, may be written as `*`.
+ *
+ * One line per request, on the outbound log. The one exception: when the
+ * request carries a malformed test id, looking it up repeats the helper's
+ * own "Invalid UUID" line on its other log.
  *
  * Created only for a signed CheckView request (`CheckView::is_bot()`). The
  * filter `checkview_outbound_watch_enabled` or the option `cv_outbound_watch`
@@ -209,17 +214,18 @@ class Checkview_Outbound_Watch {
 
 		$ip = trim( $host, '[]' );
 		if ( false !== filter_var( $ip, FILTER_VALIDATE_IP ) ) {
-			// An IPv4 address wrapped in IPv6 (`::ffff:10.0.0.5`) is judged as
-			// the IPv4 address it is.
-			if ( false !== strpos( $ip, ':' ) && false !== strpos( $ip, '.' ) ) {
-				$ip = substr( $ip, strrpos( $ip, ':' ) + 1 );
-			}
 			$flags = FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
 			// PHP 8.2+: also carrier-grade NAT and the other non-global ranges.
 			if ( defined( 'FILTER_FLAG_GLOBAL_RANGE' ) ) {
 				$flags |= FILTER_FLAG_GLOBAL_RANGE;
 			}
-			return false === filter_var( $ip, FILTER_VALIDATE_IP, $flags ) ? 'private address' : $host;
+			$private = false === filter_var( $ip, FILTER_VALIDATE_IP, $flags );
+			// An IPv6 address written with an IPv4 tail (`::ffff:10.0.0.5`) is
+			// also judged by that IPv4 address.
+			if ( ! $private && false !== strpos( $ip, ':' ) && false !== strpos( $ip, '.' ) ) {
+				$private = false === filter_var( substr( $ip, strrpos( $ip, ':' ) + 1 ), FILTER_VALIDATE_IP, $flags );
+			}
+			return $private ? 'private address' : $host;
 		}
 
 		if ( null === $this->own_hosts ) {
@@ -277,7 +283,7 @@ class Checkview_Outbound_Watch {
 			}
 			// Checked here, not with checkview_is_valid_uuid(): that helper
 			// writes the value to another log when it is not a UUID.
-			if ( ! preg_match( '/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i', $test_id ) ) {
+			if ( ! preg_match( '/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iD', $test_id ) ) {
 				$test_id = 'unknown';
 			}
 

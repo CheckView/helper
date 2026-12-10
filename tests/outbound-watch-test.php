@@ -226,13 +226,14 @@ cv_t_call( 'http://10.0.3.12/internal' );
 cv_t_call( 'http://127.0.0.1:9200/_search' );
 cv_t_call( 'http://[::1]/x' );
 cv_t_call( 'http://[::ffff:10.0.3.12]/x' );
+cv_t_call( 'http://[fd00::10.0.0.5]/x' );
 cv_t_call( 'https://abcdefghijklmnopqrst.supabase.co/rest' );
 cv_t_call( 'http://api_gateway.internal/x' );
 do_action( 'shutdown' );
 $line = cv_t_line();
 cv_t_check( 'a first label that looks like a token is written as *', false !== strpos( $line, '*.m.pipedream.net POST x1' ) && false !== strpos( $line, '*.ngrok-free.app POST x1' ) && false !== strpos( $line, '*.fls.doubleclick.net POST x1' ) && false !== strpos( $line, '*.supabase.co POST x1' ) && false === strpos( $line, 'eoabc123' ) && false === strpos( $line, '0123456789abcdef' ) );
 cv_t_check( 'ordinary host names are written in full', false !== strpos( $line, 'api.stripe.com POST x1' ) && false !== strpos( $line, 'checkout-gateway.example.com POST x1' ) && false !== strpos( $line, 'abc123def456ghi7.com POST x1' ) && false !== strpos( $line, 'api_gateway.internal POST x1' ) );
-cv_t_check( 'private and loopback addresses are written as "private address"', false !== strpos( $line, 'private address POST x4' ) && false === strpos( $line, '10.0.3.12' ) && false === strpos( $line, '127.0.0.1' ) && false === strpos( $line, 'ffff' ) );
+cv_t_check( 'private and loopback addresses are written as "private address"', false !== strpos( $line, 'private address POST x5' ) && false === strpos( $line, 'fd00' ) && false === strpos( $line, '10.0.3.12' ) && false === strpos( $line, '127.0.0.1' ) && false === strpos( $line, 'ffff' ) );
 
 echo "\nOdd input\n";
 
