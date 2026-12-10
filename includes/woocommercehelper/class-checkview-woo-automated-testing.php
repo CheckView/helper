@@ -119,6 +119,29 @@ class Checkview_Woo_Automated_Testing {
 	private $test_stampers_registered = false;
 
 	/**
+	 * Per-request memo of the live CheckView test order ids for the
+	 * ShipStation export switch (null until first asked).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var array<int, true>|null
+	 */
+	private $shipstation_test_order_ids = null;
+
+	/**
+	 * MyWorks Sync callbacks moved on or off an order hook while it runs:
+	 * hook name => stack with one entry per run of the hook (a hook can run
+	 * inside itself). `held` lists the callbacks taken off for a test order,
+	 * `restored` the ones put back for a real order that runs inside a test
+	 * order's run. Each callback is array( callback, priority, accepted args ).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var array<string, array<int, array{held: array, restored: array}>>
+	 */
+	private $myworks_held_callbacks = array();
+
+	/**
 	 * Constructor.
 	 *
 	 * Initiates class properties, adds hooks.
@@ -289,6 +312,44 @@ class Checkview_Woo_Automated_Testing {
 				'mailchimp_should_push_order',
 				$this,
 				'checkview_mailchimp_should_push_order'
+			);
+
+			// Order-sync plugins that the webhook filter cannot reach. All
+			// three are registered always-on and do nothing for a real
+			// customer order.
+			//
+			// WooCommerce AvaTax records a paid order with Avalara from
+			// `process_paid_order()` and asks this filter first (checked in
+			// 3.10.1).
+			$this->loader->add_filter(
+				'wc_avatax_record_order_calculation',
+				$this,
+				'checkview_avatax_record_order_calculation',
+				PHP_INT_MAX,
+				2
+			);
+
+			// ShipStation for WooCommerce pulls orders on its own schedule and
+			// asks this filter once per order, in both the legacy export and
+			// the `wc-shipstation/v1/orders` REST route (checked in 5.4.2).
+			$this->loader->add_filter(
+				'woocommerce_shipstation_export_order',
+				$this,
+				'checkview_shipstation_export_order',
+				PHP_INT_MAX,
+				2
+			);
+
+			// MyWorks Sync for QuickBooks Online has no switch, so its
+			// callbacks are taken off the order hook while that hook runs for
+			// a test order. `init @ 99`: after every plugin has registered its
+			// order statuses.
+			$this->loader->add_action(
+				'init',
+				$this,
+				'checkview_guard_myworks_order_hooks',
+				99,
+				0
 			);
 
 			// MailerLite for WooCommerce kill-switch: strips the plugin's
@@ -2040,6 +2101,209 @@ class Checkview_Woo_Automated_Testing {
 		}
 
 		return $order_id;
+	}
+
+	/**
+	 * Keeps WooCommerce AvaTax from recording a CheckView test order with
+	 * Avalara.
+	 *
+	 * AvaTax records a paid order from `process_paid_order()`
+	 * (`woocommerce_payment_complete`, the on-hold/failed to processing
+	 * transitions and any change to `completed`) and voids it only when the
+	 * order is cancelled, never when it is deleted. A test order is deleted,
+	 * so a recorded one would stay in Avalara. All of those paths ask
+	 * `wc_avatax_record_order_calculation` first (checked in 3.10.1). The tax
+	 * estimate at checkout is not affected.
+	 *
+	 * Same gate as the webhook filter
+	 * (`checkview_is_suppressible_test_order()`): a real customer order
+	 * always falls through.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $record Whether AvaTax should record the order.
+	 * @param mixed $order  The order (AvaTax passes a WC_Order).
+	 * @return mixed False for a test order, the incoming value otherwise.
+	 */
+	public function checkview_avatax_record_order_calculation( $record, $order = null ) {
+		if ( ! $record || empty( $order ) || ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
+			return $record;
+		}
+
+		if ( checkview_is_suppressible_test_order( $order ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'AvaTax: kept test order [' . ( is_object( $order ) && method_exists( $order, 'get_id' ) ? (int) $order->get_id() : (int) $order ) . '] out of Avalara.'
+			);
+			return false;
+		}
+
+		return $record;
+	}
+
+	/**
+	 * Keeps CheckView test orders out of ShipStation.
+	 *
+	 * ShipStation for WooCommerce pulls orders on its own schedule (the
+	 * legacy export and the `wc-shipstation/v1/orders` REST route) and asks
+	 * `woocommerce_shipstation_export_order` once per order id (checked in
+	 * 5.4.2). A poll that lands while a test order exists would import it.
+	 *
+	 * Marker, not predicate, like the WooCommerce REST list guard
+	 * (`checkview_exclude_test_orders_from_rest`): every order carrying the
+	 * CheckView marker is skipped, whatever the test's Disable Actions
+	 * setting. The ids are looked up once per request, on the first order the
+	 * export asks about, so a page of real orders costs two small queries and
+	 * no order loads. The incident kill switch turns it off.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $export   Whether ShipStation should export the order.
+	 * @param mixed $order_id Order id.
+	 * @return mixed False for a test order, the incoming value otherwise.
+	 */
+	public function checkview_shipstation_export_order( $export, $order_id = 0 ) {
+		if ( ! $export || ! is_numeric( $order_id ) || ! function_exists( 'wc_get_orders' ) ) {
+			return $export;
+		}
+		if ( get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return $export;
+		}
+
+		if ( null === $this->shipstation_test_order_ids ) {
+			$this->shipstation_test_order_ids = array_fill_keys( $this->checkview_get_test_order_ids(), true );
+		}
+
+		if ( isset( $this->shipstation_test_order_ids[ (int) $order_id ] ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'ShipStation: kept test order [' . (int) $order_id . '] out of the export.'
+			);
+			return false;
+		}
+
+		return $export;
+	}
+
+	/**
+	 * Registers the guard that keeps MyWorks Sync for QuickBooks Online from
+	 * pushing or queueing a CheckView test order.
+	 *
+	 * MyWorks (checked in 3.0.3) has no per-order switch. Its admin object
+	 * handles `woocommerce_payment_complete` (payment push),
+	 * `woocommerce_thankyou` (order push) and, in admin requests,
+	 * `woocommerce_order_status_<status>` for the statuses the store picked.
+	 * Each handler either pushes to QuickBooks at once or adds the order to
+	 * the plugin's queue.
+	 *
+	 * The guard wraps each of those hooks: a callback at the earliest
+	 * priority takes the MyWorks callbacks off the hook when it is running
+	 * for a test order, and one at the latest priority puts them back, so the
+	 * next order in the same request is handled as usual. Nothing changes
+	 * for a real customer order.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function checkview_guard_myworks_order_hooks() {
+		if ( ! class_exists( 'MyWorks_WC_QBO_Sync_Admin', false ) ) {
+			return;
+		}
+
+		$hooks = array( 'woocommerce_payment_complete', 'woocommerce_thankyou' );
+		if ( is_admin() && function_exists( 'wc_get_order_statuses' ) ) {
+			foreach ( array_keys( (array) wc_get_order_statuses() ) as $status ) {
+				$status  = (string) $status;
+				$hooks[] = 'woocommerce_order_status_' . ( 0 === strpos( $status, 'wc-' ) ? substr( $status, 3 ) : $status );
+			}
+		}
+
+		foreach ( array_unique( $hooks ) as $hook ) {
+			add_action( $hook, array( $this, 'checkview_myworks_hold_for_test_order' ), PHP_INT_MIN, 1 );
+			add_action( $hook, array( $this, 'checkview_myworks_release' ), PHP_INT_MAX, 0 );
+		}
+	}
+
+	/**
+	 * Takes the MyWorks Sync callbacks off the running order hook when it is
+	 * running for a CheckView test order.
+	 *
+	 * Runs first on the hook (`PHP_INT_MIN`) and always records one entry
+	 * for the run, so `checkview_myworks_release()` pairs with it when the
+	 * hook runs inside itself (a parent order completing its sub-orders).
+	 * A real order that runs inside a test order's run gets the callbacks
+	 * back for its own run.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $order Order id (every guarded hook passes it first).
+	 * @return void
+	 */
+	public function checkview_myworks_hold_for_test_order( $order = 0 ) {
+		$hook  = current_filter();
+		$entry = array(
+			'held'     => array(),
+			'restored' => array(),
+		);
+
+		if ( ! empty( $order ) && function_exists( 'checkview_is_suppressible_test_order' )
+			&& checkview_is_suppressible_test_order( $order ) ) {
+			global $wp_filter;
+			if ( isset( $wp_filter[ $hook ] ) && $wp_filter[ $hook ] instanceof WP_Hook ) {
+				foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
+					foreach ( $callbacks as $cb ) {
+						$fn = isset( $cb['function'] ) ? $cb['function'] : null;
+						if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof MyWorks_WC_QBO_Sync_Admin ) {
+							$entry['held'][] = array( $fn, $priority, isset( $cb['accepted_args'] ) ? (int) $cb['accepted_args'] : 1 );
+						}
+					}
+				}
+			}
+			foreach ( $entry['held'] as $callback ) {
+				remove_action( $hook, $callback[0], $callback[1] );
+			}
+			if ( $entry['held'] ) {
+				Checkview_Admin_Logs::add(
+					'ip-logs',
+					'MyWorks Sync: held ' . count( $entry['held'] ) . ' callback(s) on ' . $hook . ' for test order [' . ( is_object( $order ) && method_exists( $order, 'get_id' ) ? (int) $order->get_id() : (int) $order ) . '].'
+				);
+			}
+		} elseif ( ! empty( $this->myworks_held_callbacks[ $hook ] ) ) {
+			// Not a test order, inside a run that holds callbacks: give them
+			// back for this run.
+			foreach ( $this->myworks_held_callbacks[ $hook ] as $outer ) {
+				foreach ( $outer['held'] as $callback ) {
+					add_action( $hook, $callback[0], $callback[1], $callback[2] );
+					$entry['restored'][] = $callback;
+				}
+			}
+		}
+
+		$this->myworks_held_callbacks[ $hook ][] = $entry;
+	}
+
+	/**
+	 * Undoes what `checkview_myworks_hold_for_test_order()` did for this run
+	 * of the hook. Runs last on the hook (`PHP_INT_MAX`).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function checkview_myworks_release() {
+		$hook = current_filter();
+		if ( empty( $this->myworks_held_callbacks[ $hook ] ) ) {
+			return;
+		}
+
+		$entry = array_pop( $this->myworks_held_callbacks[ $hook ] );
+		foreach ( $entry['held'] as $callback ) {
+			add_action( $hook, $callback[0], $callback[1], $callback[2] );
+		}
+		foreach ( $entry['restored'] as $callback ) {
+			remove_action( $hook, $callback[0], $callback[1] );
+		}
 	}
 
 	/**

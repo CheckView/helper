@@ -207,6 +207,10 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 == Changelog ==
 
+= 2.6.7 =
+* WooCommerce: When a test runs with Disable Actions on, its order is no longer recorded with Avalara by WooCommerce AvaTax, or pushed or queued for QuickBooks by MyWorks Sync for QuickBooks Online.
+* WooCommerce: ShipStation for WooCommerce no longer imports a test order when it checks the store for new orders while the test order still exists.
+
 = 2.6.6 =
 * WooCommerce: URGENT for stores that use the WooCommerce Stripe Gateway plugin, version 11.3.0 (released December 8th, 2026) or later. Please update now. A CheckView checkout test could leave the store's Stripe in test mode. This is caused by a change in Stripe Gateway 11.3.0. That version began refreshing its saved payment method list during ordinary storefront visits and saving its settings when the list changed. Earlier versions did not do this. CheckView has long put Stripe in test mode for its own test visits only. That has not changed. With the Stripe change a test visit's test mode was saved along with the refreshed settings. The store could not take real payments until someone switched it back. CheckView now keeps the store's real Stripe mode whenever the settings are saved during a test.
 * WooCommerce: Every checkout test can switch Stripe to test mode until you update. Open WooCommerce > Settings > Payments after the update. If Stripe shows "Test mode" and you did not set that, switch test mode off in the Stripe settings.
