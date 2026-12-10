@@ -405,7 +405,7 @@ class Checkview_Ad_Event_Mute {
 			return $events;
 		}
 
-		$this->held['Meta Pixel'] = true;
+		$this->held['Meta Pixel for WordPress'] = true;
 
 		return array();
 	}
@@ -425,7 +425,7 @@ class Checkview_Ad_Event_Mute {
 		}
 
 		remove_all_actions( current_filter() );
-		$this->held['Meta Pixel'] = true;
+		$this->held['Meta Pixel for WordPress'] = true;
 	}
 
 	/**

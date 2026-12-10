@@ -2580,7 +2580,9 @@ class Checkview_Woo_Automated_Testing {
 	 *     every session email as an abandoned cart) and removes that tag
 	 *     through the API when the order is placed.
 	 * Neither has a per-request switch, so their callbacks are removed, as for
-	 * MailerLite. Same gate as `checkview_mailerlite_killswitch()`.
+	 * MailerLite. Same gate as `checkview_mailerlite_killswitch()`, including
+	 * its admin-ajax fallback to the referrer or cookie test id and the limits
+	 * described there.
 	 *
 	 * @since 2.6.7
 	 *
@@ -2640,12 +2642,15 @@ class Checkview_Woo_Automated_Testing {
 	 * records it as a purchase.
 	 *
 	 * Kit sends purchase data when the order reaches the store's chosen status
-	 * and has no switch for it. It skips an order whose
-	 * `ckwc_purchase_data_sent` meta is `yes` and that has a
-	 * `ckwc_purchase_data_id` (checked in 2.2.6). It writes the same pair with
-	 * id 0 for an order it skips itself. Written with the suppression record,
-	 * so the order carries it from its first save, which also covers a status
-	 * change in a later request (a gateway callback).
+	 * and has no switch for it. Its `purchase_data_sent()` skips an order when
+	 * `'yes' === $order->get_meta( 'ckwc_purchase_data_sent', true )` and
+	 * `$order->meta_exists( 'ckwc_purchase_data_id' )` (checked in 2.2.6), so
+	 * the id's value does not matter. Kit itself writes the pair with id 0 for
+	 * an order it skips. Written with the suppression record (here and for a
+	 * sub-order in `checkview_inherit_suppression_from_parent()`), so the
+	 * order carries it from its first save. That also covers a status change
+	 * in a later request (a gateway callback) and Kit's "sync past orders"
+	 * tool, which selects orders without the record.
 	 *
 	 * Relies on Kit's own meta keys. If Kit renames them, this fails open
 	 * (the purchase is sent, no error).
@@ -3092,7 +3097,11 @@ class Checkview_Woo_Automated_Testing {
 		}
 		$needs_stamp  = '' === $child_test_id;
 		$needs_record = $has_record && $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) !== $test_id;
-		if ( ! $needs_stamp && ! $needs_record ) {
+		// Kit's "purchase already sent" record goes with the suppression
+		// record, as in `checkview_stamp_suppression()`: purchase data has no
+		// other switch.
+		$needs_kit = $has_record && 'yes' !== $order->get_meta( 'ckwc_purchase_data_sent' );
+		if ( ! $needs_stamp && ! $needs_record && ! $needs_kit ) {
 			return;
 		}
 
@@ -3103,9 +3112,22 @@ class Checkview_Woo_Automated_Testing {
 		if ( $needs_record ) {
 			$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, $test_id );
 		}
+		if ( $needs_kit ) {
+			$this->checkview_kit_mark_purchase_sent( $order );
+		}
 
-		$copied = $needs_stamp ? ( $needs_record ? 'stamp and suppression record' : 'stamp' ) : 'suppression record';
-		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView ' . $copied . ' from test order [' . $parent_id . '] to sub-order for test [' . $test_id . '].' );
+		$copied = array();
+		if ( $needs_stamp ) {
+			$copied[] = 'stamp';
+		}
+		if ( $needs_record ) {
+			$copied[] = 'suppression record';
+		}
+		if ( ! $copied ) {
+			// Only Kit's record was missing (written only when Kit is active).
+			return;
+		}
+		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView ' . implode( ' and ', $copied ) . ' from test order [' . $parent_id . '] to sub-order for test [' . $test_id . '].' );
 	}
 
 	/**

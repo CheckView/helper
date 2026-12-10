@@ -279,7 +279,7 @@ cv_t_request( TEST_UUID, array( 'disable_actions' => 'true' ) );
 cv_t_check( 'first request (setting only in the URL): all switches are on', cv_t_all( cv_t_answers(), true ) );
 cv_t_check( 'the marker for later requests is written once', 1 === $GLOBALS['cv_t_transient_writes'] && 1 === get_transient( 'checkview_mute_ad_events_' . TEST_UUID ) );
 do_action( 'shutdown' );
-cv_t_check( 'one log line names the four plugins and the test', 1 === count( Checkview_Admin_Logs::$lines ) && cv_t_logged( 'Facebook for WooCommerce, PixelYourSite, Pinterest for WooCommerce, Meta Pixel for test [' . TEST_UUID . ']' ) );
+cv_t_check( 'one log line names the four plugins and the test', 1 === count( Checkview_Admin_Logs::$lines ) && cv_t_logged( 'Facebook for WooCommerce, PixelYourSite, Pinterest for WooCommerce, Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
 
 // A later request of the test: options set, nothing in the URL.
 cv_t_test_started( TEST_UUID );
@@ -437,7 +437,7 @@ $events = array( 'Purchase', 'AddToCart' );
 cv_t_request( TEST_UUID );
 cv_t_check( 'held test request: the send gets an empty list, so nothing is sent', array() === apply_filters( 'before_conversions_api_event_sent', $events ) );
 do_action( 'shutdown' );
-cv_t_check( 'the log line names Meta Pixel', cv_t_logged( 'Meta Pixel for test [' . TEST_UUID . ']' ) );
+cv_t_check( 'the log line names Meta Pixel', cv_t_logged( 'Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
 
 cv_t_request( OTHER_UUID );
 cv_t_check( 'any other request: the events are sent as they are', $events === apply_filters( 'before_conversions_api_event_sent', $events ) );
@@ -456,7 +456,7 @@ cv_t_check( 'held test request: nothing is handed to the background request', ar
 do_action( 'send_server_events', array( 'PageView' ), 1 );
 cv_t_check( 'a second hand-over in the same request (the footer) is stopped too', array() === $launched );
 do_action( 'shutdown' );
-cv_t_check( 'it is logged', cv_t_logged( 'Meta Pixel for test [' . TEST_UUID . ']' ) );
+cv_t_check( 'it is logged', cv_t_logged( 'Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
 
 cv_t_request( OTHER_UUID );
 add_action( 'send_server_events', $launch, 10, 1 );

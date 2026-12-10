@@ -194,6 +194,15 @@ class CV_T_Order extends WC_Order {
 	public function update_meta_data( $key, $value ) {
 		$this->data['meta'][ $key ] = $value;
 	}
+	public function get_parent_id( $context = 'view' ) {
+		return $this->data['parent'] ?? 0;
+	}
+	public function get_customer_id( $context = 'view' ) {
+		return 0;
+	}
+	public function get_changes() {
+		return $this->data['changes'] ?? array();
+	}
 }
 function wc_get_order( $id ) {
 	++$GLOBALS['cv_t_order_loads'];
@@ -480,6 +489,35 @@ if ( getenv( 'CV_T_NO_KIT' ) ) {
 	unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
 }
 
+echo "\nKit for WooCommerce: a sub-order made outside the test request (marketplace / order splitting)\n";
+$kit_on = ! getenv( 'CV_T_NO_KIT' );
+$woo    = cv_t_new_helper();
+Checkview_Admin_Logs::$lines = array();
+$child  = new CV_T_Order( array( 'meta' => array(), 'parent' => $held_id ), 0 );
+$woo->checkview_inherit_suppression_from_parent( $child );
+cv_t_check( 'the sub-order gets the stamp and the suppression record', TEST_UUID === $child->get_meta( CheckView::PARAM_TEST_ID ) && TEST_UUID === $child->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) );
+cv_t_check( $kit_on ? 'and Kit\'s purchase record' : 'a store without Kit: no Kit record', $kit_on === ( 'yes' === $child->get_meta( 'ckwc_purchase_data_sent' ) && array_key_exists( 'ckwc_purchase_data_id', $child->data['meta'] ) ) );
+
+// A plugin already copied the parent's stamp and record onto the sub-order.
+$copied = new CV_T_Order(
+	array(
+		'meta'   => array(
+			CheckView::PARAM_TEST_ID              => TEST_UUID,
+			CheckView::META_SUPPRESS_INTEGRATIONS => TEST_UUID,
+		),
+		'parent' => $held_id,
+	),
+	0
+);
+Checkview_Admin_Logs::$lines = array();
+$woo->checkview_inherit_suppression_from_parent( $copied );
+cv_t_check( $kit_on ? 'stamp and record already copied by a plugin: Kit\'s record is still added' : 'stamp and record already copied, no Kit: nothing added', $kit_on === ( 'yes' === $copied->get_meta( 'ckwc_purchase_data_sent' ) ) );
+cv_t_check( 'and no "Copied CheckView" line, since no CheckView meta was copied', ! cv_t_logged( 'Copied CheckView' ) );
+
+$child = new CV_T_Order( array( 'meta' => array(), 'parent' => $open_id ), 0 );
+$woo->checkview_inherit_suppression_from_parent( $child );
+cv_t_check( 'a sub-order of a test that ran with Disable Actions off: no Kit record', '' === $child->get_meta( 'ckwc_purchase_data_sent' ) );
+
 echo "\nKit for WooCommerce: kill-switch for the test's own requests\n";
 /** Kit's callbacks plus another plugin's, as Kit 2.2.6 registers them. */
 function cv_t_boot_kit() {
@@ -718,6 +756,21 @@ cv_t_check( 'outside a test request, finding no MyWorks callbacks is not logged'
 define( 'CHECKVIEW_TEST_ID', TEST_UUID );
 $woo->checkview_guard_myworks_order_hooks();
 cv_t_check( 'in a test request it is logged once per request', cv_t_logged( 'MyWorks Sync: no order callbacks found to guard for test [' . TEST_UUID . ']' ) && array() === $GLOBALS['wp_filter'] );
+
+/* ---- Kit purchase record written by the test-order stamper -------------- */
+
+echo "\nKit for WooCommerce: the test-order stamper writes Kit's record with the suppression record\n";
+$stamp = new ReflectionMethod( 'Checkview_Woo_Automated_Testing', 'checkview_stamp_suppression' );
+if ( PHP_VERSION_ID < 80100 ) {
+	$stamp->setAccessible( true ); // Private methods need it before PHP 8.1.
+}
+$GLOBALS['cv_t_options'][ 'disable_actions_' . TEST_UUID ] = 'true';
+$order = new CV_T_Order( array( 'meta' => array( CheckView::PARAM_TEST_ID => TEST_UUID ) ), 0 );
+cv_t_check( 'the stamper records the suppression', true === $stamp->invoke( cv_t_new_helper(), $order ) && TEST_UUID === $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) );
+cv_t_check( $kit_on ? 'and Kit\'s purchase record on the same object' : 'a store without Kit: no Kit record', $kit_on === ( 'yes' === $order->get_meta( 'ckwc_purchase_data_sent' ) && array_key_exists( 'ckwc_purchase_data_id', $order->data['meta'] ) ) );
+unset( $GLOBALS['cv_t_options'][ 'disable_actions_' . TEST_UUID ] );
+$order = new CV_T_Order( array( 'meta' => array( CheckView::PARAM_TEST_ID => TEST_UUID ) ), 0 );
+cv_t_check( 'Disable Actions off: neither is written', false === $stamp->invoke( cv_t_new_helper(), $order ) && array( CheckView::PARAM_TEST_ID => TEST_UUID ) === $order->data['meta'] );
 
 echo "\n";
 $GLOBALS['cv_t_done'] = true;
