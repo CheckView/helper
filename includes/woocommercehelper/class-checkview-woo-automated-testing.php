@@ -369,6 +369,33 @@ class Checkview_Woo_Automated_Testing {
 				0
 			);
 
+			// Kit (ConvertKit) for WooCommerce kill-switch: strips the
+			// plugin's order and abandoned-cart callbacks for the current test
+			// request, the same way and with the same gate as MailerLite
+			// above (its abandoned-cart email is stored from an admin-ajax
+			// request). Kit builds those objects on `woocommerce_init`, which
+			// runs before `init @ 99`.
+			$this->loader->add_action(
+				'init',
+				$this,
+				'checkview_kit_killswitch',
+				99,
+				0
+			);
+
+			// Kit backstop for requests the kill-switch never sees (a payment
+			// gateway callback that marks the order paid, an admin edit):
+			// Kit's own per-order opt-in switch (checked in 2.2.6). Purchase
+			// data has no switch; `checkview_stamp_suppression()` sets Kit's
+			// own "already sent" record on the test order instead.
+			$this->loader->add_filter(
+				'convertkit_for_woocommerce_order_should_opt_in_customer',
+				$this,
+				'checkview_kit_should_opt_in_customer',
+				PHP_INT_MAX,
+				2
+			);
+
 			// MailerLite order-sync backstop for requests the kill-switch never
 			// sees (gateway callbacks, cron, admin edits after the test ends).
 			// Stamps the plugin's own `order_sent` short-circuit transient on
@@ -2540,6 +2567,107 @@ class Checkview_Woo_Automated_Testing {
 	}
 
 	/**
+	 * Kit (ConvertKit) for WooCommerce kill-switch: strips the plugin's order
+	 * and abandoned-cart callbacks for the current CheckView test request.
+	 *
+	 * Kit for WooCommerce (checked in 2.2.6) sends to Kit from:
+	 *   - `CKWC_Order`: `maybe_subscribe_customer` (adds the customer to a
+	 *     form, tag or sequence when the order reaches the store's chosen
+	 *     status) and `send_purchase_data_action` (records the order as a
+	 *     purchase, which also creates the subscriber), both on order hooks;
+	 *   - `CKWC_Abandoned_Cart`: stores the checkout email in the session from
+	 *     admin-ajax `ckwc_abandoned_cart_email` (a scheduled job later tags
+	 *     every session email as an abandoned cart) and removes that tag
+	 *     through the API when the order is placed.
+	 * Neither has a per-request switch, so their callbacks are removed, as for
+	 * MailerLite. Same gate as `checkview_mailerlite_killswitch()`.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function checkview_kit_killswitch() {
+		if ( ! class_exists( 'CKWC_Order', false ) && ! class_exists( 'CKWC_Abandoned_Cart', false ) ) {
+			return;
+		}
+
+		$test_id = $this->checkview_mailerlite_suppressed_test_id();
+		if ( ! $test_id ) {
+			return;
+		}
+
+		$removed = $this->checkview_remove_hooks_by_instance( array( 'CKWC_Order', 'CKWC_Abandoned_Cart' ) );
+		if ( $removed ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'Kit kill-switch: removed ' . $removed . ' Kit for WooCommerce hook callback(s) for test [' . $test_id . '].'
+			);
+		}
+	}
+
+	/**
+	 * Keeps a CheckView test order's customer off the store's Kit list.
+	 *
+	 * Kit for WooCommerce asks this filter before it subscribes the customer
+	 * of an order, in any request (checked in 2.2.6). Same gate as the webhook
+	 * filter (`checkview_is_suppressible_test_order()`): a real customer order
+	 * always falls through.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $opt_in   Whether Kit should subscribe the customer.
+	 * @param mixed $order_id Order id.
+	 * @return mixed False for a test order, the incoming value otherwise.
+	 */
+	public function checkview_kit_should_opt_in_customer( $opt_in, $order_id = 0 ) {
+		if ( ! $opt_in || empty( $order_id ) || ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
+			return $opt_in;
+		}
+
+		if ( checkview_is_suppressible_test_order( $order_id ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'Kit: kept the customer of test order [' . (int) $order_id . '] off the Kit list.'
+			);
+			return false;
+		}
+
+		return $opt_in;
+	}
+
+	/**
+	 * Marks a test order as already sent to Kit, so Kit for WooCommerce never
+	 * records it as a purchase.
+	 *
+	 * Kit sends purchase data when the order reaches the store's chosen status
+	 * and has no switch for it. It skips an order whose
+	 * `ckwc_purchase_data_sent` meta is `yes` and that has a
+	 * `ckwc_purchase_data_id` (checked in 2.2.6). It writes the same pair with
+	 * id 0 for an order it skips itself. Written with the suppression record,
+	 * so the order carries it from its first save, which also covers a status
+	 * change in a later request (a gateway callback).
+	 *
+	 * Relies on Kit's own meta keys. If Kit renames them, this fails open
+	 * (the purchase is sent, no error).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param WC_Order $order Test order, its meta not yet saved.
+	 * @return void
+	 */
+	private function checkview_kit_mark_purchase_sent( $order ) {
+		if ( ! class_exists( 'CKWC_Order', false ) || get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return;
+		}
+		if ( 'yes' === $order->get_meta( 'ckwc_purchase_data_sent' ) ) {
+			return;
+		}
+
+		$order->update_meta_data( 'ckwc_purchase_data_sent', 'yes' );
+		$order->update_meta_data( 'ckwc_purchase_data_id', '0' );
+	}
+
+	/**
 	 * Adds CheckView dummy payment gateway to Woo.
 	 *
 	 * @param string[] $methods Methods to add payments.
@@ -2890,6 +3018,7 @@ class Checkview_Woo_Automated_Testing {
 			return false;
 		}
 		$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID );
+		$this->checkview_kit_mark_purchase_sent( $order );
 
 		// The test's customer (account-required checkout), when it was
 		// stamped before the options were set and so has no record yet.
