@@ -342,8 +342,8 @@ class Checkview_Woo_Automated_Testing {
 
 			// MyWorks Sync for QuickBooks Online has no switch, so its
 			// callbacks are taken off the order hook while that hook runs for
-			// a test order. `init @ 99`: after every plugin has registered its
-			// order statuses.
+			// a test order. `init @ 99`: after MyWorks has registered its
+			// callbacks (at plugin load) and before any order hook can run.
 			$this->loader->add_action(
 				'init',
 				$this,
@@ -1877,17 +1877,28 @@ class Checkview_Woo_Automated_Testing {
 	 * `payment_method` property. Both are indexed lookups returning the small, short-lived set
 	 * of live test orders.
 	 *
-	 * @since 2.2.2
+	 * `payment_method` has no index of its own on HPOS stores, so a caller
+	 * that runs often (the ShipStation export switch, once per page of every
+	 * poll) passes `$created_after` to keep both queries inside the recent
+	 * orders. A test order older than that is no longer returned to that
+	 * caller, the same degraded mode as the cap below.
 	 *
+	 * @since 2.2.2
+	 * @since 2.6.7 Added `$created_after`.
+	 *
+	 * @param int $created_after Optional. Only orders created after this Unix
+	 *                           timestamp. 0 (default) for no lower bound.
 	 * @return int[] Order IDs (may be empty).
 	 */
-	private function checkview_get_test_order_ids() {
+	private function checkview_get_test_order_ids( $created_after = 0 ) {
+		$recent = $created_after > 0 ? array( 'date_created' => '>' . (int) $created_after ) : array();
+
 		// Bounded, not `limit => -1`: live test orders number a handful (each
 		// deleted within ~15s–1h). A cap keeps this per-REST-request query cheap
 		// and avoids an unbounded scan if the cleanup cron ever lags; any excess
 		// beyond the cap would be stale garbage and is a tolerable degraded mode.
 		$by_meta = wc_get_orders(
-			array(
+			$recent + array(
 				'limit'        => 500,
 				'type'         => 'shop_order',
 				'meta_key'     => 'payment_made_by', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
@@ -1902,7 +1913,7 @@ class Checkview_Woo_Automated_Testing {
 		}
 
 		$by_gateway = wc_get_orders(
-			array(
+			$recent + array(
 				'limit'          => 500,
 				'type'           => 'shop_order',
 				'payment_method' => 'checkview',
@@ -2154,7 +2165,9 @@ class Checkview_Woo_Automated_Testing {
 	 * CheckView marker is skipped, whatever the test's Disable Actions
 	 * setting. The ids are looked up once per request, on the first order the
 	 * export asks about, so a page of real orders costs two small queries and
-	 * no order loads. The incident kill switch turns it off.
+	 * no order loads. The lookup only reads orders created in the last week
+	 * (a test order is deleted within the hour), because ShipStation asks on
+	 * every page of every poll. The incident kill switch turns it off.
 	 *
 	 * @since 2.6.7
 	 *
@@ -2171,7 +2184,7 @@ class Checkview_Woo_Automated_Testing {
 		}
 
 		if ( null === $this->shipstation_test_order_ids ) {
-			$this->shipstation_test_order_ids = array_fill_keys( $this->checkview_get_test_order_ids(), true );
+			$this->shipstation_test_order_ids = array_fill_keys( $this->checkview_get_test_order_ids( time() - WEEK_IN_SECONDS ), true );
 		}
 
 		if ( isset( $this->shipstation_test_order_ids[ (int) $order_id ] ) ) {
@@ -2187,7 +2200,8 @@ class Checkview_Woo_Automated_Testing {
 
 	/**
 	 * Registers the guard that keeps MyWorks Sync for QuickBooks Online from
-	 * pushing or queueing a CheckView test order.
+	 * pushing or queueing a CheckView test order when the order is placed or
+	 * paid.
 	 *
 	 * MyWorks (checked in 3.0.3) has no per-order switch. Its admin object
 	 * handles `woocommerce_payment_complete` (payment push),
@@ -2196,11 +2210,14 @@ class Checkview_Woo_Automated_Testing {
 	 * Each handler either pushes to QuickBooks at once or adds the order to
 	 * the plugin's queue.
 	 *
-	 * The guard wraps each of those hooks: a callback at the earliest
-	 * priority takes the MyWorks callbacks off the hook when it is running
-	 * for a test order, and one at the latest priority puts them back, so the
-	 * next order in the same request is handled as usual. Nothing changes
-	 * for a real customer order.
+	 * The guard wraps each of those hooks that MyWorks is registered on in
+	 * this request: a callback at the earliest priority takes the MyWorks
+	 * callbacks off the hook when it is running for a test order, and one at
+	 * the latest priority puts them back, so the next order in the same
+	 * request is handled as usual. Nothing changes for a real customer order.
+	 *
+	 * Not covered: a scheduled MyWorks sync that looks for orders it missed
+	 * and runs while the test order still exists.
 	 *
 	 * @since 2.6.7
 	 *
@@ -2211,18 +2228,47 @@ class Checkview_Woo_Automated_Testing {
 			return;
 		}
 
-		$hooks = array( 'woocommerce_payment_complete', 'woocommerce_thankyou' );
-		if ( is_admin() && function_exists( 'wc_get_order_statuses' ) ) {
-			foreach ( array_keys( (array) wc_get_order_statuses() ) as $status ) {
-				$status  = (string) $status;
-				$hooks[] = 'woocommerce_order_status_' . ( 0 === strpos( $status, 'wc-' ) ? substr( $status, 3 ) : $status );
+		global $wp_filter;
+		foreach ( array_keys( (array) $wp_filter ) as $hook ) {
+			$hook = (string) $hook;
+			if ( 'woocommerce_payment_complete' !== $hook && 'woocommerce_thankyou' !== $hook
+				&& 0 !== strpos( $hook, 'woocommerce_order_status_' ) ) {
+				continue;
 			}
-		}
-
-		foreach ( array_unique( $hooks ) as $hook ) {
+			if ( ! $this->checkview_myworks_callbacks_on( $hook ) ) {
+				continue;
+			}
 			add_action( $hook, array( $this, 'checkview_myworks_hold_for_test_order' ), PHP_INT_MIN, 1 );
 			add_action( $hook, array( $this, 'checkview_myworks_release' ), PHP_INT_MAX, 0 );
 		}
+	}
+
+	/**
+	 * Lists the callbacks MyWorks Sync's admin object has on a hook.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param string $hook Hook name.
+	 * @return array<int, array{0: callable, 1: int, 2: int}> Each entry is
+	 *         array( callback, priority, accepted args ).
+	 */
+	private function checkview_myworks_callbacks_on( $hook ) {
+		global $wp_filter;
+		$found = array();
+
+		if ( ! isset( $wp_filter[ $hook ] ) || ! ( $wp_filter[ $hook ] instanceof WP_Hook ) ) {
+			return $found;
+		}
+		foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
+			foreach ( $callbacks as $cb ) {
+				$fn = isset( $cb['function'] ) ? $cb['function'] : null;
+				if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof MyWorks_WC_QBO_Sync_Admin ) {
+					$found[] = array( $fn, $priority, isset( $cb['accepted_args'] ) ? (int) $cb['accepted_args'] : 1 );
+				}
+			}
+		}
+
+		return $found;
 	}
 
 	/**
@@ -2233,7 +2279,9 @@ class Checkview_Woo_Automated_Testing {
 	 * for the run, so `checkview_myworks_release()` pairs with it when the
 	 * hook runs inside itself (a parent order completing its sub-orders).
 	 * A real order that runs inside a test order's run gets the callbacks
-	 * back for its own run.
+	 * back for its own run. The same holds after a run that never reached
+	 * its release (a callback threw): the entry stays, and each later real
+	 * order still gets the callbacks for its run.
 	 *
 	 * @since 2.6.7
 	 *
@@ -2249,17 +2297,7 @@ class Checkview_Woo_Automated_Testing {
 
 		if ( ! empty( $order ) && function_exists( 'checkview_is_suppressible_test_order' )
 			&& checkview_is_suppressible_test_order( $order ) ) {
-			global $wp_filter;
-			if ( isset( $wp_filter[ $hook ] ) && $wp_filter[ $hook ] instanceof WP_Hook ) {
-				foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
-					foreach ( $callbacks as $cb ) {
-						$fn = isset( $cb['function'] ) ? $cb['function'] : null;
-						if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof MyWorks_WC_QBO_Sync_Admin ) {
-							$entry['held'][] = array( $fn, $priority, isset( $cb['accepted_args'] ) ? (int) $cb['accepted_args'] : 1 );
-						}
-					}
-				}
-			}
+			$entry['held'] = $this->checkview_myworks_callbacks_on( $hook );
 			foreach ( $entry['held'] as $callback ) {
 				remove_action( $hook, $callback[0], $callback[1] );
 			}

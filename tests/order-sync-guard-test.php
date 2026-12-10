@@ -30,6 +30,8 @@ if ( 'cli' !== PHP_SAPI ) {
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WPINC', 'wp-includes' );
 define( 'HOUR_IN_SECONDS', 3600 );
+define( 'DAY_IN_SECONDS', 86400 );
+define( 'WEEK_IN_SECONDS', 604800 );
 define( 'CHECKVIEW_INC_DIR', dirname( __DIR__ ) . '/includes/' );
 
 const TEST_UUID  = '1b4e28ba-2fa1-4d3b-8c5e-6a1f0b3c9d2e';
@@ -102,14 +104,7 @@ function cv_t_callback_id( $cb ) {
 }
 
 $GLOBALS['wp_filter']         = array();
-$GLOBALS['cv_t_hook_stack']   = array();
-$GLOBALS['cv_t_is_admin']     = false;
-$GLOBALS['cv_t_order_status'] = array(
-	'wc-pending'    => 'Pending payment',
-	'wc-processing' => 'Processing',
-	'wc-completed'  => 'Completed',
-	'packed'        => 'Packed (a custom status without the wc- prefix)',
-);
+$GLOBALS['wp_current_filter'] = array();
 
 function add_action( $hook, $cb, $priority = 10, $accepted_args = 1 ) {
 	if ( ! isset( $GLOBALS['wp_filter'][ $hook ] ) ) {
@@ -128,21 +123,15 @@ function do_action( $hook, ...$args ) {
 	if ( ! isset( $GLOBALS['wp_filter'][ $hook ] ) ) {
 		return;
 	}
-	$GLOBALS['cv_t_hook_stack'][] = $hook;
+	$GLOBALS['wp_current_filter'][] = $hook;
 	$GLOBALS['wp_filter'][ $hook ]->run( $args );
-	array_pop( $GLOBALS['cv_t_hook_stack'] );
+	array_pop( $GLOBALS['wp_current_filter'] );
 }
 function current_filter() {
-	return end( $GLOBALS['cv_t_hook_stack'] );
+	return end( $GLOBALS['wp_current_filter'] );
 }
 function doing_action( $hook = null ) {
 	return false;
-}
-function is_admin() {
-	return $GLOBALS['cv_t_is_admin'];
-}
-function wc_get_order_statuses() {
-	return $GLOBALS['cv_t_order_status'];
 }
 function is_wp_error( $thing ) {
 	return false;
@@ -200,8 +189,13 @@ function wc_get_order( $id ) {
 /** The two marker queries of checkview_get_test_order_ids(). */
 function wc_get_orders( $query ) {
 	++$GLOBALS['cv_t_list_queries'];
-	$ids = array();
+	$GLOBALS['cv_t_last_query'] = $query;
+	$after                      = isset( $query['date_created'] ) ? (int) ltrim( $query['date_created'], '>' ) : 0;
+	$ids                        = array();
 	foreach ( $GLOBALS['cv_t_db'] as $id => $row ) {
+		if ( ( $row['created'] ?? time() ) <= $after ) {
+			continue;
+		}
 		if ( isset( $query['meta_key'] ) ) {
 			if ( ( $row['meta'][ $query['meta_key'] ] ?? '' ) === $query['meta_value'] ) {
 				$ids[] = $id;
@@ -317,8 +311,7 @@ function cv_t_registered( $hook, $object ) {
 }
 function cv_t_reset_hooks() {
 	$GLOBALS['wp_filter']       = array();
-	$GLOBALS['cv_t_hook_stack'] = array();
-	$GLOBALS['cv_t_is_admin']   = false;
+	$GLOBALS['wp_current_filter'] = array();
 }
 
 $held_id = cv_t_held_test_order();
@@ -371,11 +364,19 @@ cv_t_check( 'a test order with Disable Actions off is skipped too (marker, like 
 cv_t_check( 'an order paid with the CheckView gateway is skipped', ! in_array( $gateway_only, $exported, true ) );
 cv_t_check( 'an order marked payment_made_by = checkview is skipped', ! in_array( $meta_only, $exported, true ) );
 cv_t_check( 'the page cost two list queries and no order loads', 2 === $GLOBALS['cv_t_list_queries'] && 0 === $GLOBALS['cv_t_order_loads'] );
+cv_t_check( 'both list queries only read orders created in the last week', isset( $GLOBALS['cv_t_last_query']['date_created'] ) && abs( (int) ltrim( $GLOBALS['cv_t_last_query']['date_created'], '>' ) - ( time() - WEEK_IN_SECONDS ) ) <= 5 );
 cv_t_check( 'the skip is written to the CheckView log', cv_t_logged( 'ShipStation: kept test order [' . $held_id . ']' ) );
 cv_t_check( 'a numeric string id is matched', false === $woo->checkview_shipstation_export_order( true, (string) $held_id ) );
 cv_t_check( 'an order another filter already declined stays declined', false === $woo->checkview_shipstation_export_order( false, $real_id ) );
 cv_t_check( 'a call without an id changes nothing', true === $woo->checkview_shipstation_export_order( true ) );
 cv_t_check( 'a non-numeric id changes nothing', true === $woo->checkview_shipstation_export_order( true, 'abc' ) );
+
+// Known limit: a test order that was never cleaned up and is older than the lookup reads.
+$woo                                 = cv_t_new_helper();
+$stale_id                            = cv_t_order( array( 'payment_made_by' => 'checkview' ), 'checkview' );
+$GLOBALS['cv_t_db'][ $stale_id ]['created'] = time() - 30 * DAY_IN_SECONDS;
+cv_t_check( 'a marker order left over from a month ago is outside the lookup (exported)', true === $woo->checkview_shipstation_export_order( true, $stale_id ) );
+cv_t_check( 'a fresh test order in the same request is still skipped', false === $woo->checkview_shipstation_export_order( true, $held_id ) );
 
 $woo = cv_t_new_helper();
 $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
@@ -383,13 +384,16 @@ $GLOBALS['cv_t_list_queries']                          = 0;
 cv_t_check( 'the kill switch exports a test order', true === $woo->checkview_shipstation_export_order( true, $held_id ) && 0 === $GLOBALS['cv_t_list_queries'] );
 unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
 
+$woo = cv_t_new_helper();
+$woo->checkview_exclude_test_orders_from_rest( array(), null );
+cv_t_check( 'the WooCommerce REST list guard still looks at orders of any age', ! isset( $GLOBALS['cv_t_last_query']['date_created'] ) );
+
 /* ---- MyWorks Sync for QuickBooks Online --------------------------------- */
 
 if ( getenv( 'CV_T_NO_MYWORKS' ) ) {
 	echo "\nA store without MyWorks Sync\n";
 	cv_t_reset_hooks();
-	$GLOBALS['cv_t_is_admin'] = true;
-	$other                    = new CV_T_Other_Plugin();
+	$other = new CV_T_Other_Plugin();
 	add_action( 'woocommerce_thankyou', array( $other, 'on_order' ) );
 	$woo = cv_t_new_helper();
 	$woo->checkview_guard_myworks_order_hooks();
@@ -409,10 +413,9 @@ if ( getenv( 'CV_T_NO_MYWORKS' ) ) {
 
 echo "\nMyWorks Sync (callbacks held while an order hook runs for a test order)\n";
 
-/** Registers MyWorks and another plugin the way a storefront request has them, then the guard. */
+/** Registers MyWorks (as an admin request has it when $admin is true) and another plugin, then the guard. */
 function cv_t_boot_myworks( $admin = false ) {
 	cv_t_reset_hooks();
-	$GLOBALS['cv_t_is_admin'] = $admin;
 	$mw                       = new MyWorks_WC_QBO_Sync_Admin();
 	$other                    = new CV_T_Other_Plugin();
 	add_action( 'woocommerce_payment_complete', array( $mw, 'mw_qbo_wc_order_payment' ) );
@@ -500,6 +503,33 @@ do_action( 'woocommerce_payment_complete', $held_id );
 cv_t_check( 'a real order completed inside a test order\'s hook is still pushed, the test order is not', array( 'payment:' . $real_id ) === $mw->calls );
 cv_t_check( 'the callback is registered once afterwards', array( '10:mw_qbo_wc_order_payment:1' ) === cv_t_registered( 'woocommerce_payment_complete', $mw ) );
 
+// A callback throws during a test order's run, so the release never runs.
+list( $woo, $mw, $other ) = cv_t_boot_myworks();
+add_action(
+	'woocommerce_payment_complete',
+	function ( $order_id ) use ( $held_id ) {
+		if ( $order_id === $held_id ) {
+			throw new Exception( 'another plugin failed' );
+		}
+	},
+	5
+);
+try {
+	do_action( 'woocommerce_payment_complete', $held_id );
+} catch ( Exception $e ) {
+	// WordPress leaves the hook on its stack here too.
+}
+do_action( 'woocommerce_payment_complete', $real_id );
+do_action( 'woocommerce_payment_complete', $real_id );
+cv_t_check( 'after a test order run that a callback aborted, each later real order still reaches MyWorks', array( 'payment:' . $real_id, 'payment:' . $real_id ) === $mw->calls );
+$mw->calls = array();
+try {
+	do_action( 'woocommerce_payment_complete', $held_id );
+} catch ( Exception $e ) {
+	// Same failure again.
+}
+cv_t_check( 'and a later test order still does not', array() === $mw->calls );
+
 // Admin requests: MyWorks also listens on the order status hooks.
 list( $woo, $mw, $other ) = cv_t_boot_myworks( true );
 do_action( 'woocommerce_order_status_completed', $held_id );
@@ -510,7 +540,7 @@ do_action( 'woocommerce_order_status_packed', $real_id );
 cv_t_check( 'admin request: a real order reaches MyWorks on both status hooks', array( 'order:' . $real_id, 'order:' . $real_id ) === $mw->calls );
 
 list( $woo, $mw, $other ) = cv_t_boot_myworks( false );
-cv_t_check( 'storefront request: no guard is added to the status hooks', array() === cv_t_registered( 'woocommerce_order_status_completed', $woo ) );
+cv_t_check( 'a hook MyWorks is not on gets no guard (status hooks on a storefront request)', array() === cv_t_registered( 'woocommerce_order_status_completed', $woo ) );
 cv_t_check( 'the guard sits first and last on the hook', array( PHP_INT_MIN . ':checkview_myworks_hold_for_test_order:1', PHP_INT_MAX . ':checkview_myworks_release:0' ) === cv_t_registered( 'woocommerce_thankyou', $woo ) );
 
 echo "\n";
