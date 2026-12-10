@@ -208,7 +208,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Changelog ==
 
 = 2.6.6 =
-* WooCommerce: A checkout test no longer risks leaving Stripe in test mode. CheckView puts Stripe in test mode for its own test visits only. If the Stripe plugin saved its settings during one of those visits (it can after a plugin update, for example), test mode was saved with them and the store kept taking test payments until someone switched it back. The store's real Stripe mode is now kept whenever the settings are saved during a test.
+* WooCommerce: A checkout test no longer risks leaving Stripe in test mode. CheckView puts Stripe in test mode for its own test visits only. If the Stripe plugin saved its settings during one of those visits (for example when a Stripe update adds a payment method and the plugin refreshes its settings on the next storefront visit), test mode was saved with them and the store could not take real payments until someone switched it back. The store's real Stripe mode is now kept whenever the settings are saved during a test.
 * WooCommerce: The same now applies to the Simple Cloudflare Turnstile list of skipped payment methods, which CheckView adjusts during a test.
 
 = 2.6.5 =

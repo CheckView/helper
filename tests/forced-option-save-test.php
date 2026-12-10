@@ -77,14 +77,20 @@ function maybe_serialize( $data ) {
 /** As core: a missing option returns the default and skips `option_{$name}`. */
 function get_option( $name, $default = false ) {
 	if ( ! array_key_exists( $name, $GLOBALS['cv_t_db'] ) ) {
-		return $default;
+		return apply_filters( "default_option_{$name}", $default, $name, func_num_args() > 1 );
 	}
 	return apply_filters( "option_{$name}", unserialize( $GLOBALS['cv_t_db'][ $name ] ), $name );
 }
-/** As core: `pre_update_option_{$name}` first, then nothing is written when new equals old. */
+/**
+ * As core: the option's own pre_update filter, then the one for all options,
+ * then nothing is written when new equals old. A missing option is added.
+ * (Core also returns false when the row it writes is identical; the stored
+ * content is the same either way.)
+ */
 function update_option( $name, $value, $autoload = null ) {
 	$old_value = get_option( $name );
 	$value     = apply_filters( "pre_update_option_{$name}", $value, $old_value, $name );
+	$value     = apply_filters( 'pre_update_option', $value, $name, $old_value );
 	if ( $value === $old_value || maybe_serialize( $value ) === maybe_serialize( $old_value ) ) {
 		return false;
 	}
@@ -113,6 +119,11 @@ function cv_t_check( $label, $ok ) {
 }
 /** A new request: no filters, and the given options in the database. */
 function cv_t_request( array $options ) {
+	$unforced = new ReflectionProperty( 'Checkview_Woo_Automated_Testing', 'unforced_option_reads' );
+	if ( PHP_VERSION_ID < 80100 ) { // CI runs 8.0; deprecated (no effect) since 8.1.
+		$unforced->setAccessible( true );
+	}
+	$unforced->setValue( null, array() );
 	$GLOBALS['cv_t_filters'] = array();
 	$GLOBALS['cv_t_db']      = array();
 	$GLOBALS['cv_t_writes']  = array();
@@ -123,30 +134,19 @@ function cv_t_request( array $options ) {
 function cv_t_stored( $name ) {
 	return array_key_exists( $name, $GLOBALS['cv_t_db'] ) ? unserialize( $GLOBALS['cv_t_db'][ $name ] ) : null;
 }
-/** The helper's forcing of Stripe test mode, as checkview_test_mode() registers it. */
+/** The helper's forcing of Stripe test mode, with the callbacks checkview_test_mode() registers. */
 function cv_t_force_stripe() {
 	Checkview_Woo_Automated_Testing::checkview_force_option_for_request(
 		'woocommerce_stripe_settings',
-		function ( $value ) {
-			$value['testmode'] = 'yes';
-			return $value;
-		},
+		array( 'Checkview_Woo_Automated_Testing', 'checkview_force_stripe_test_mode' ),
 		array( 'Checkview_Woo_Automated_Testing', 'checkview_restore_stripe_test_mode' )
 	);
 }
-/** The helper's forcing of the Turnstile skip list, as checkview_test_mode() registers it. */
+/** The helper's forcing of the Turnstile skip list, with the callbacks checkview_test_mode() registers. */
 function cv_t_force_turnstile() {
 	Checkview_Woo_Automated_Testing::checkview_force_option_for_request(
 		'cfturnstile_selected_payment_methods',
-		function ( $methods ) {
-			if ( ! is_array( $methods ) ) {
-				$methods = array();
-			}
-			if ( ! in_array( 'checkview', $methods, true ) ) {
-				$methods[] = 'checkview';
-			}
-			return $methods;
-		},
+		array( 'Checkview_Woo_Automated_Testing', 'checkview_force_turnstile_payment_methods' ),
 		array( 'Checkview_Woo_Automated_Testing', 'checkview_restore_turnstile_payment_methods' )
 	);
 }
@@ -228,6 +228,65 @@ cv_t_force_stripe();
 cv_t_stripe_plugin_saves();
 cv_t_check( "another plugin's pre_update filter still applies", 'other-plugin' === cv_t_stored( 'woocommerce_stripe_settings' )['seen_by'] );
 cv_t_check( 'and the stored mode is still live', 'no' === cv_t_stored( 'woocommerce_stripe_settings' )['testmode'] );
+
+// The filter WordPress runs for ALL options comes after the option's own, and
+// one that copies the value it was handed as "old" would re-add the forced mode.
+cv_t_request( array( 'woocommerce_stripe_settings' => LIVE_SETTINGS ) );
+add_filter(
+	'pre_update_option',
+	function ( $value, $name, $old_value ) {
+		if ( 'woocommerce_stripe_settings' === $name ) {
+			$value['testmode'] = $old_value['testmode'];
+		}
+		return $value;
+	},
+	10,
+	3
+);
+cv_t_force_stripe();
+cv_t_stripe_plugin_saves();
+cv_t_check( 'a filter on all options that copies the forced mode back does not get it saved', 'no' === cv_t_stored( 'woocommerce_stripe_settings' )['testmode'] );
+
+// No Stripe settings stored yet: nothing was forced, so the saver's own value is kept.
+cv_t_request( array() );
+cv_t_force_stripe();
+update_option(
+	'woocommerce_stripe_settings',
+	array(
+		'enabled'  => 'yes',
+		'testmode' => 'yes',
+	)
+);
+cv_t_check( "with no settings stored yet, the saver's own mode is saved as given", 'yes' === cv_t_stored( 'woocommerce_stripe_settings' )['testmode'] );
+
+// A read that throws while the stored value is fetched does not leave the forcing off.
+cv_t_request( array( 'woocommerce_stripe_settings' => LIVE_SETTINGS ) );
+$GLOBALS['cv_t_throw'] = false;
+add_filter(
+	'option_woocommerce_stripe_settings',
+	function ( $value ) {
+		if ( $GLOBALS['cv_t_throw'] ) {
+			throw new RuntimeException( 'another plugin failed' );
+		}
+		return $value;
+	},
+	5
+);
+cv_t_force_stripe();
+$GLOBALS['cv_t_throw'] = true;
+try {
+	apply_filters( 'pre_update_option_woocommerce_stripe_settings', array( 'testmode' => 'yes' ), array(), 'woocommerce_stripe_settings' );
+	$threw = false;
+} catch ( RuntimeException $e ) {
+	$threw = true;
+}
+$GLOBALS['cv_t_throw'] = false;
+cv_t_check( 'after a read that threw, the request still reads test mode', $threw && 'yes' === get_option( 'woocommerce_stripe_settings' )['testmode'] );
+cv_t_stripe_plugin_saves();
+cv_t_check( 'and a later save still keeps the stored mode', 'no' === cv_t_stored( 'woocommerce_stripe_settings' )['testmode'] );
+
+// Settings stored as something other than an array do not break the request.
+cv_t_check( 'stored settings that are not an array read as test mode', array( 'testmode' => 'yes' ) === Checkview_Woo_Automated_Testing::checkview_force_stripe_test_mode( '' ) );
 
 // A non-array value passes through.
 cv_t_check( 'a non-array value being saved is left alone', 'x' === Checkview_Woo_Automated_Testing::checkview_restore_stripe_test_mode( 'x', LIVE_SETTINGS ) );

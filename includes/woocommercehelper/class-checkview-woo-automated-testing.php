@@ -1119,9 +1119,10 @@ class Checkview_Woo_Automated_Testing {
 	}
 
 	/**
-	 * Options this request is reading without its forced value, by option name.
+	 * Options being read without their forced value right now: option name
+	 * to nesting depth.
 	 *
-	 * @var array<string,bool>
+	 * @var array<string,int>
 	 */
 	private static $unforced_option_reads = array();
 
@@ -1139,8 +1140,11 @@ class Checkview_Woo_Automated_Testing {
 	 *
 	 * @param string   $option  Option name.
 	 * @param callable $force   Gets the option's value, returns the forced one.
-	 * @param callable $restore Gets the value being saved and the stored value
-	 *                          (false if none), returns the value to save.
+	 * @param callable $restore Gets the value being saved and the value the
+	 *                          option has without `$force` (other plugins'
+	 *                          filters still applied), returns the value to
+	 *                          save. Not called when the option does not exist:
+	 *                          `$force` never ran then.
 	 * @return void
 	 */
 	public static function checkview_force_option_for_request( $option, $force, $restore ) {
@@ -1155,21 +1159,56 @@ class Checkview_Woo_Automated_Testing {
 			}
 		);
 
-		// Last, so nothing re-adds the forced value after this.
-		add_filter(
-			'pre_update_option_' . $option,
-			function ( $value ) use ( $option, $restore ) {
-				self::$unforced_option_reads[ $option ] = true;
-				try {
-					$stored = get_option( $option );
-				} finally {
-					unset( self::$unforced_option_reads[ $option ] );
-				}
+		$unforce = function ( $value ) use ( $option, $restore ) {
+			$missing = new stdClass();
 
-				return call_user_func( $restore, $value, $stored );
+			self::$unforced_option_reads[ $option ] = ( self::$unforced_option_reads[ $option ] ?? 0 ) + 1;
+			try {
+				$stored = get_option( $option, $missing );
+			} finally {
+				--self::$unforced_option_reads[ $option ];
+			}
+
+			// WordPress skips `option_` filters for an option that does not
+			// exist, so nothing was forced on what is being saved.
+			if ( $stored === $missing ) {
+				return $value;
+			}
+
+			return call_user_func( $restore, $value, $stored );
+		};
+
+		// As late as a filter can ask to run, on both filters WordPress
+		// applies before a save: the option's own, then the one for all options.
+		add_filter( 'pre_update_option_' . $option, $unforce, PHP_INT_MAX );
+		add_filter(
+			'pre_update_option',
+			function ( $value, $name ) use ( $option, $unforce ) {
+				return $name === $option ? $unforce( $value ) : $value;
 			},
-			PHP_INT_MAX
+			PHP_INT_MAX,
+			2
 		);
+	}
+
+	/**
+	 * Stripe settings as a test request reads them: in test mode.
+	 *
+	 * @since 2.6.6
+	 *
+	 * @param mixed $value Stored Stripe settings.
+	 * @return array
+	 */
+	public static function checkview_force_stripe_test_mode( $value ) {
+		Checkview_Admin_Logs::add( 'ip-logs', 'Setting Woo test mode to true for hook [option_woocommerce_stripe_settings].' );
+
+		if ( ! is_array( $value ) ) {
+			$value = array();
+		}
+
+		$value['testmode'] = 'yes';
+
+		return $value;
 	}
 
 	/**
@@ -1178,7 +1217,7 @@ class Checkview_Woo_Automated_Testing {
 	 * @since 2.6.6
 	 *
 	 * @param mixed $value  Settings being saved.
-	 * @param mixed $stored Settings in the database, false if none.
+	 * @param mixed $stored Settings the store has without the forced mode.
 	 * @return mixed Settings to save.
 	 */
 	public static function checkview_restore_stripe_test_mode( $value, $stored ) {
@@ -1186,15 +1225,45 @@ class Checkview_Woo_Automated_Testing {
 			return $value;
 		}
 
+		$before = $value;
+
 		if ( is_array( $stored ) && array_key_exists( 'testmode', $stored ) ) {
 			$value['testmode'] = $stored['testmode'];
 		} else {
 			unset( $value['testmode'] );
 		}
 
-		Checkview_Admin_Logs::add( 'ip-logs', 'Stripe settings were saved during a test request; kept the stored Stripe mode.' );
+		if ( $value !== $before ) {
+			Checkview_Admin_Logs::add( 'ip-logs', 'Stripe settings were saved during a test request; kept the stored Stripe mode.' );
+		}
 
 		return $value;
+	}
+
+	/**
+	 * Turnstile's skipped payment methods as a test request reads them: with
+	 * `checkview` in the list.
+	 *
+	 * The plugin checks for a token and throws before calling
+	 * cfturnstile_check(), where the cfturnstile_whitelisted filter lives.
+	 * `checkview` in this list makes it skip validation entirely. Since 2.0.30.
+	 *
+	 * @since 2.6.6
+	 *
+	 * @param mixed $methods Stored methods.
+	 * @return array
+	 */
+	public static function checkview_force_turnstile_payment_methods( $methods ) {
+		if ( ! is_array( $methods ) ) {
+			$methods = array();
+		}
+
+		if ( ! in_array( 'checkview', $methods, true ) ) {
+			$methods[] = 'checkview';
+			Checkview_Admin_Logs::add( 'ip-logs', 'Added checkview to turnstile skipped payment methods list.' );
+		}
+
+		return $methods;
 	}
 
 	/**
@@ -1204,7 +1273,7 @@ class Checkview_Woo_Automated_Testing {
 	 * @since 2.6.6
 	 *
 	 * @param mixed $value  Methods being saved.
-	 * @param mixed $stored Methods in the database, false if none.
+	 * @param mixed $stored Methods the store has without the forced entry.
 	 * @return mixed Methods to save.
 	 */
 	public static function checkview_restore_turnstile_payment_methods( $value, $stored ) {
@@ -1251,13 +1320,7 @@ class Checkview_Woo_Automated_Testing {
 			// never on what gets saved: see checkview_force_option_for_request().
 			self::checkview_force_option_for_request(
 				'woocommerce_stripe_settings',
-				function ( $value ) {
-					Checkview_Admin_Logs::add( 'ip-logs', 'Setting Woo test mode to true for hook [option_woocommerce_stripe_settings].' );
-
-					$value['testmode'] = 'yes';
-
-					return $value;
-				},
+				array( __CLASS__, 'checkview_force_stripe_test_mode' ),
 				array( __CLASS__, 'checkview_restore_stripe_test_mode' )
 			);
 
@@ -1298,23 +1361,11 @@ class Checkview_Woo_Automated_Testing {
 				999
 			);
 
-			// Bypass Simple Cloudflare Turnstile for block checkout.
-			// The plugin checks for a token and throws before calling cfturnstile_check()
-			// where our cfturnstile_whitelisted filter lives. Adding 'checkview' to the
-			// skipped payment methods list makes turnstile skip validation entirely.
-			// Since 2.0.30.
+			// Bypass Simple Cloudflare Turnstile for block checkout: see
+			// checkview_force_turnstile_payment_methods().
 			self::checkview_force_option_for_request(
 				'cfturnstile_selected_payment_methods',
-				function ( $methods ) {
-					if ( ! is_array( $methods ) ) {
-						$methods = array();
-					}
-					if ( ! in_array( 'checkview', $methods, true ) ) {
-						$methods[] = 'checkview';
-						Checkview_Admin_Logs::add( 'ip-logs', 'Added checkview to turnstile skipped payment methods list.' );
-					}
-					return $methods;
-				},
+				array( __CLASS__, 'checkview_force_turnstile_payment_methods' ),
 				array( __CLASS__, 'checkview_restore_turnstile_payment_methods' )
 			);
 
