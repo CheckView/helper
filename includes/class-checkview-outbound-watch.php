@@ -22,42 +22,62 @@ if ( ! defined( 'WPINC' ) ) {
  * blocked, delayed or changed.
  *
  * What it sees: calls made through the WordPress HTTP API (`wp_remote_*`)
- * that were really attempted, from the test's own requests. It does not see
- * a plugin that uses its own HTTP client (raw cURL, Guzzle), calls made from
- * a scheduled job, or services that fetch data from the site.
+ * from the test's own requests. A call the site itself refused to send
+ * (`WP_HTTP_BLOCK_EXTERNAL`, an unsafe URL) is marked "not sent" and one
+ * that failed is marked "failed". It does not see:
+ *   - a plugin that uses its own HTTP client (raw cURL, Guzzle);
+ *   - calls made from a scheduled job, or from a background request the
+ *     site sends to itself (that request is not a test request);
+ *   - services that fetch data from the site;
+ *   - where a redirect led (the first host is recorded);
+ *   - calls made after this class wrote its line at the very end of
+ *     `shutdown`.
  *
- * What it writes: host names and counts. Never a path, query string, header
- * or body: those carry account ids and keys, and the log can be read in the
- * CheckView dashboard.
+ * What it writes: host, HTTP method and a count. Never a path, query string,
+ * port, header or body: those carry account ids and keys, and the log can be
+ * read in the CheckView dashboard. A first label of a host name that looks
+ * like a token (`<id>.m.pipedream.net`) is written as `*`, and a private or
+ * reserved IP address as "private address".
  *
- * Created only for a signed CheckView request (`CheckView::is_bot()`).
- * Setting the option `cv_outbound_watch` to `off` turns it off.
+ * Created only for a signed CheckView request (`CheckView::is_bot()`). The
+ * filter `checkview_outbound_watch_enabled` or the option `cv_outbound_watch`
+ * set to `off` turns it off.
  *
  * @since 2.6.7
  */
 class Checkview_Outbound_Watch {
 
 	/**
-	 * Most distinct hosts kept per request. More than this is counted as
-	 * "other hosts".
+	 * Most distinct entries (host + method + outcome) kept per request. More
+	 * than this is counted as "other calls". With `MAX_HOST_LENGTH` it keeps
+	 * the line well under the 4096 bytes the log reader takes per line.
 	 *
 	 * @since 2.6.7
 	 *
 	 * @var int
 	 */
-	const MAX_HOSTS = 40;
+	const MAX_ENTRIES = 25;
 
 	/**
-	 * Calls seen in this request: host => count.
+	 * Longest host name written. Longer ones are counted, not written.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var int
+	 */
+	const MAX_HOST_LENGTH = 80;
+
+	/**
+	 * Calls seen in this request: entry label => count.
 	 *
 	 * @since 2.6.7
 	 *
 	 * @var array<string, int>
 	 */
-	private $hosts = array();
+	private $calls = array();
 
 	/**
-	 * Calls to hosts beyond `MAX_HOSTS`.
+	 * Calls beyond `MAX_ENTRIES` distinct entries.
 	 *
 	 * @since 2.6.7
 	 *
@@ -66,7 +86,7 @@ class Checkview_Outbound_Watch {
 	private $overflow = 0;
 
 	/**
-	 * Calls whose URL had no readable host.
+	 * Calls whose URL had no host that can be written.
 	 *
 	 * @since 2.6.7
 	 *
@@ -75,18 +95,42 @@ class Checkview_Outbound_Watch {
 	private $unreadable = 0;
 
 	/**
-	 * Starts watching, unless the option turns it off.
+	 * Hosts of this site (home and site URL), looked up once.
 	 *
-	 * `http_api_debug` fires after every call the HTTP API really attempted
-	 * (not for one another plugin answered through `pre_http_request`), and
-	 * a callback on it cannot change the call.
+	 * @since 2.6.7
+	 *
+	 * @var string[]|null
+	 */
+	private $own_hosts = null;
+
+	/**
+	 * Starts watching, unless it is turned off.
+	 *
+	 * `http_api_debug` is an action that fires once per HTTP API call that
+	 * was not answered through `pre_http_request`. A callback on it cannot
+	 * change the call.
 	 *
 	 * @since 2.6.7
 	 *
 	 * @return void
 	 */
 	public function register() {
-		if ( 'off' === get_option( 'cv_outbound_watch' ) ) {
+		$enabled = ! in_array( strtolower( (string) get_option( 'cv_outbound_watch' ) ), array( 'off', 'no', 'false', '0' ), true );
+
+		/**
+		 * Filters whether CheckView records the hosts the server calls
+		 * during a test.
+		 *
+		 * @since 2.6.7
+		 *
+		 * @param bool $enabled Whether to record. Default true, false when
+		 *                      the option `cv_outbound_watch` is `off`.
+		 */
+		if ( ! apply_filters( 'checkview_outbound_watch_enabled', $enabled ) ) {
+			return;
+		}
+		// Sites that silence CheckView's logs have nothing to write to.
+		if ( ! apply_filters( 'checkview_logging_enabled', true, 'outbound-logs' ) ) {
 			return;
 		}
 
@@ -95,32 +139,41 @@ class Checkview_Outbound_Watch {
 	}
 
 	/**
-	 * Counts one call by its host.
+	 * Counts one call by host, method and outcome.
 	 *
 	 * @since 2.6.7
 	 *
-	 * @param mixed $response    HTTP response or WP_Error (unused).
+	 * @param mixed $response    HTTP response or WP_Error. Only whether it is an error, and its error code, is read.
 	 * @param mixed $context     Context, `response` (unused).
 	 * @param mixed $transport   Transport class (unused).
-	 * @param mixed $parsed_args Request arguments (unused: headers and body are never read).
+	 * @param mixed $parsed_args Request arguments. Only the method is read, never headers or body.
 	 * @param mixed $url         Request URL. Only its host is kept.
 	 * @return void
 	 */
-	public function note_call( $response = null, $context = '', $transport = '', $parsed_args = array(), $url = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundBeforeLastUsed -- Hook signature.
+	public function note_call( $response = null, $context = '', $transport = '', $parsed_args = array(), $url = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed, Generic.CodeAnalysis.UnusedFunctionParameter.FoundBeforeLastUsed -- Hook signature.
 		try {
-			$host = is_string( $url ) ? wp_parse_url( $url, PHP_URL_HOST ) : '';
-			$host = is_string( $host ) ? strtolower( rtrim( $host, '.' ) ) : '';
-			// A host name, an IPv4 address or a bracketed IPv6 address. Anything
-			// else is counted without being written.
-			if ( '' === $host || strlen( $host ) > 120 || ! preg_match( '/^(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]*[a-z0-9])?)$/', $host ) ) {
+			$host = $this->writable_host( $url );
+			if ( '' === $host ) {
 				++$this->unreadable;
 				return;
 			}
 
-			if ( isset( $this->hosts[ $host ] ) ) {
-				++$this->hosts[ $host ];
-			} elseif ( count( $this->hosts ) < self::MAX_HOSTS ) {
-				$this->hosts[ $host ] = 1;
+			$method = ( is_array( $parsed_args ) && isset( $parsed_args['method'] ) && is_string( $parsed_args['method'] ) ) ? strtoupper( $parsed_args['method'] ) : 'GET';
+			if ( ! in_array( $method, array( 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS' ), true ) ) {
+				$method = 'OTHER';
+			}
+
+			$label = $host . ' ' . $method;
+			if ( is_wp_error( $response ) ) {
+				// Core's own code for a call it refused to make. Any other
+				// error is a call that was tried and failed.
+				$label .= 'http_request_not_executed' === $response->get_error_code() ? ' (not sent)' : ' (failed)';
+			}
+
+			if ( isset( $this->calls[ $label ] ) ) {
+				++$this->calls[ $label ];
+			} elseif ( count( $this->calls ) < self::MAX_ENTRIES ) {
+				$this->calls[ $label ] = 1;
 			} else {
 				++$this->overflow;
 			}
@@ -128,6 +181,52 @@ class Checkview_Outbound_Watch {
 			// Watching must never affect the request.
 			return;
 		}
+	}
+
+	/**
+	 * Reduces a URL to the host as it may be written, or '' when there is
+	 * none that can be.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $url Request URL.
+	 * @return string Host for the log, or ''.
+	 */
+	private function writable_host( $url ) {
+		$host = is_string( $url ) ? wp_parse_url( $url, PHP_URL_HOST ) : '';
+		$host = is_string( $host ) ? strtolower( rtrim( $host, '.' ) ) : '';
+
+		// A host name, an IPv4 address or a bracketed IPv6 address.
+		if ( '' === $host || strlen( $host ) > self::MAX_HOST_LENGTH || ! preg_match( '/^(\[[0-9a-f:.]+\]|[a-z0-9_]([a-z0-9._-]*[a-z0-9_])?)$/', $host ) ) {
+			return '';
+		}
+
+		$ip = trim( $host, '[]' );
+		if ( false !== filter_var( $ip, FILTER_VALIDATE_IP ) ) {
+			return false === filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) ? 'private address' : $host;
+		}
+
+		if ( null === $this->own_hosts ) {
+			$this->own_hosts = array_filter(
+				array(
+					strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) ),
+					strtolower( (string) wp_parse_url( site_url(), PHP_URL_HOST ) ),
+				)
+			);
+		}
+		if ( in_array( $host, $this->own_hosts, true ) ) {
+			return $host . ' (this site)';
+		}
+
+		// Some services put an account id or the whole secret in the first
+		// label. Write `*` for one that looks like a token.
+		$labels = explode( '.', $host );
+		if ( count( $labels ) > 2 && preg_match( '/^(?=.*[0-9])(?=.*[a-z])[a-z0-9_-]{12,}$|^[0-9a-f]{16,}$|^[0-9]{8,}$/', $labels[0] ) ) {
+			$labels[0] = '*';
+			$host      = implode( '.', $labels );
+		}
+
+		return $host;
 	}
 
 	/**
@@ -139,17 +238,16 @@ class Checkview_Outbound_Watch {
 	 */
 	public function write_summary() {
 		try {
-			if ( ( empty( $this->hosts ) && 0 === $this->overflow && 0 === $this->unreadable ) || ! class_exists( 'Checkview_Admin_Logs' ) ) {
+			if ( ( empty( $this->calls ) && 0 === $this->overflow && 0 === $this->unreadable ) || ! class_exists( 'Checkview_Admin_Logs' ) ) {
 				return;
 			}
 
-			$own_host = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
-			$parts    = array();
-			foreach ( $this->hosts as $host => $count ) {
-				$parts[] = ( $host === $own_host ? $host . ' (this site)' : $host ) . ' x' . $count;
+			$parts = array();
+			foreach ( $this->calls as $label => $count ) {
+				$parts[] = $label . ' x' . $count;
 			}
 			if ( $this->overflow ) {
-				$parts[] = 'other hosts x' . $this->overflow;
+				$parts[] = 'other calls x' . $this->overflow;
 			}
 			if ( $this->unreadable ) {
 				$parts[] = 'unreadable address x' . $this->unreadable;
@@ -161,6 +259,9 @@ class Checkview_Outbound_Watch {
 			} elseif ( function_exists( 'checkview_get_test_id' ) ) {
 				$test_id = (string) checkview_get_test_id();
 			}
+			if ( ! function_exists( 'checkview_is_valid_uuid' ) || ! checkview_is_valid_uuid( $test_id ) ) {
+				$test_id = 'unknown';
+			}
 
 			if ( wp_doing_ajax() ) {
 				$kind = 'AJAX request';
@@ -170,14 +271,14 @@ class Checkview_Outbound_Watch {
 				$kind = 'page request';
 			}
 
-			Checkview_Admin_Logs::add(
-				'outbound-logs',
-				'Server calls during test [' . ( '' !== $test_id ? $test_id : 'unknown' ) . '], ' . $kind . ': ' . implode( ', ', $parts ) . '.'
-			);
-
-			$this->hosts      = array();
+			$this->calls      = array();
 			$this->overflow   = 0;
 			$this->unreadable = 0;
+
+			Checkview_Admin_Logs::add(
+				'outbound-logs',
+				'Server calls during test [' . $test_id . '], ' . $kind . ': ' . implode( ', ', $parts ) . '.'
+			);
 		} catch ( \Throwable $e ) {
 			return;
 		}
