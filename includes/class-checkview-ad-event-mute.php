@@ -31,9 +31,10 @@ if ( ! defined( 'WPINC' ) ) {
  *     Before 3.3.0 the only switch turns the whole tracker off, so the
  *     test's pages also carry no Meta pixel.
  *   - PixelYourSite 11.4.8 and later: every server event of every pixel.
- *     Before 11.4.8: Meta events, and the page events of Meta and OpenAI
- *     that it hands to a background request. An OpenAI event it sends
- *     directly (add to cart) has no switch and is not covered.
+ *     Before 11.4.8: Meta events, the page events of Meta and OpenAI that
+ *     it hands to a background request, and the OpenAI events its browser
+ *     script posts for the server to send. An OpenAI event sent directly
+ *     from the add-to-cart hook has no switch and is not covered.
  *   - Pinterest for WooCommerce 1.6.3 and later: every Conversions API
  *     event. Before 1.6.3 the only switch turns its tracking off, so the
  *     test's pages also carry no Pinterest tag.
@@ -121,6 +122,10 @@ class Checkview_Ad_Event_Mute {
 		// hand-over in the test request.
 		add_action( 'pys_send_server_event', array( $this, 'drop_pixelyoursite_hand_over' ), PHP_INT_MIN, 0 );
 		add_action( 'pys_send_openai_server_event', array( $this, 'drop_pixelyoursite_hand_over' ), PHP_INT_MIN, 0 );
+		// And their OpenAI endpoint for events the browser posts sends with
+		// no check at all (11.4.8 answers a crawler the same way itself).
+		add_action( 'wp_ajax_pys_openai_api_event', array( $this, 'hold_pixelyoursite_openai_ajax' ), 1, 0 );
+		add_action( 'wp_ajax_nopriv_pys_openai_api_event', array( $this, 'hold_pixelyoursite_openai_ajax' ), 1, 0 );
 
 		// Pinterest for WooCommerce: the Conversions API asks this for every
 		// event (since 1.6.3) and the browser tag stays as it is.
@@ -257,7 +262,8 @@ class Checkview_Ad_Event_Mute {
 	/**
 	 * Facebook for WooCommerce: in a held test request, answer the browser's
 	 * "send the events I kept back" call the way the plugin does when the
-	 * visitor has not consented, before the plugin's own handler runs.
+	 * visitor has not consented, before the plugin's own handler runs. Its
+	 * script treats that answer as a release that did not happen.
 	 *
 	 * @since 2.6.7
 	 *
@@ -308,6 +314,26 @@ class Checkview_Ad_Event_Mute {
 
 		remove_all_actions( current_filter() );
 		$this->held['PixelYourSite'] = true;
+	}
+
+	/**
+	 * PixelYourSite: in a held test request, answer the browser's "send this
+	 * OpenAI event from the server" call with the plugin's own success
+	 * answer, before the plugin's handler runs and sends it.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function hold_pixelyoursite_openai_ajax() {
+		if ( ! $this->is_muted() ) {
+			return;
+		}
+
+		$this->held['PixelYourSite'] = true;
+		$this->log_held();
+
+		wp_send_json_success();
 	}
 
 	/**

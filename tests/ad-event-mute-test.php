@@ -10,10 +10,12 @@
  *
  *     php tests/ad-event-mute-test.php
  *     CV_T_OLD_VERSIONS=1 php tests/ad-event-mute-test.php
+ *     CV_T_NO_VERSIONS=1 php tests/ad-event-mute-test.php
  *
  * The second form is a store on Facebook for WooCommerce older than 3.3.0
- * and Pinterest for WooCommerce older than 1.6.3 (a constant cannot change,
- * so it is a separate run).
+ * and Pinterest for WooCommerce older than 1.6.3. The third is a store
+ * whose plugin versions cannot be read. A constant cannot change, so each
+ * is a separate run.
  *
  * The filters are called by hand here. Where each plugin asks them:
  *   - wc_facebook_is_crawler_request: facebook-for-woocommerce,
@@ -147,6 +149,9 @@ class CV_T_Request_Ended extends Exception {
 function wp_send_json_error( $data = null, $status = null ) {
 	throw new CV_T_Request_Ended( $data, $status );
 }
+function wp_send_json_success( $data = null, $status = null ) {
+	throw new CV_T_Request_Ended( 'success', $status );
+}
 
 class Checkview_Admin_Logs {
 	public static $lines = array();
@@ -169,9 +174,13 @@ function checkview_test_suppression_requested( $test_id ) {
 }
 
 /** Facebook for WooCommerce and Pinterest for WooCommerce, as far as their versions go. */
-if ( getenv( 'CV_T_OLD_VERSIONS' ) ) {
-	class WC_Facebookcommerce {
-		const VERSION = '3.2.10';
+if ( getenv( 'CV_T_NO_VERSIONS' ) ) {
+	// Neither plugin's version can be read.
+	define( 'CV_T_NO_VERSIONS', true );
+} elseif ( getenv( 'CV_T_OLD_VERSIONS' ) ) {
+	// Only the loader constant exists, the last one the lookup tries.
+	class WC_Facebook_Loader {
+		const PLUGIN_VERSION = '3.2.10';
 	}
 	define( 'PINTEREST_FOR_WOOCOMMERCE_VERSION', '1.6.2' );
 } else {
@@ -347,7 +356,10 @@ echo "\nFacebook for WooCommerce tracker switch (versions before 3.3.0 only)\n";
 
 cv_t_request( TEST_UUID );
 $enabled = apply_filters( 'facebook_for_woocommerce_integration_pixel_enabled', true );
-if ( $old_versions ) {
+if ( defined( 'CV_T_NO_VERSIONS' ) ) {
+	cv_t_check( 'version unreadable, held test request: the tracker is left alone', true === $enabled );
+	cv_t_check( 'the per-event switches are still on', cv_t_all( cv_t_answers(), true ) );
+} elseif ( $old_versions ) {
 	cv_t_check( '3.2.10, held test request: the tracker is switched off', false === $enabled );
 	cv_t_request( OTHER_UUID );
 	cv_t_check( '3.2.10, any other request: the tracker stays on', true === apply_filters( 'facebook_for_woocommerce_integration_pixel_enabled', true ) );
@@ -363,7 +375,9 @@ echo "\nPinterest for WooCommerce tracking switch (versions before 1.6.3 only)\n
 
 cv_t_request( TEST_UUID );
 $disabled = apply_filters( 'woocommerce_pinterest_disable_tracking', false );
-if ( $old_versions ) {
+if ( defined( 'CV_T_NO_VERSIONS' ) ) {
+	cv_t_check( 'version unreadable, held test request: tracking is left alone', false === $disabled );
+} elseif ( $old_versions ) {
 	cv_t_check( '1.6.2, held test request: tracking is switched off', true === $disabled );
 	cv_t_request( OTHER_UUID );
 	cv_t_check( '1.6.2, any other request: tracking stays on', false === apply_filters( 'woocommerce_pinterest_disable_tracking', false ) );
@@ -395,6 +409,22 @@ cv_t_request( OTHER_UUID );
 add_action( 'pys_send_server_event', $launch, 10, 1 );
 do_action( 'pys_send_server_event', array( 'PageView' ) );
 cv_t_check( 'any other request: the hand-over runs as usual', array( 'pys_send_server_event' ) === $launched );
+
+// OpenAI events the browser posts for the server to send.
+$handled = array();
+cv_t_request( TEST_UUID );
+add_action( 'wp_ajax_nopriv_pys_openai_api_event', $handler, 10, 0 );
+$ended = null;
+try {
+	do_action( 'wp_ajax_nopriv_pys_openai_api_event' );
+} catch ( CV_T_Request_Ended $e ) {
+	$ended = $e;
+}
+cv_t_check( 'held test request: the OpenAI AJAX endpoint is answered with success and its handler never runs', $ended && 'success' === $ended->data && array() === $handled && cv_t_logged( 'PixelYourSite for test [' . TEST_UUID . ']' ) );
+cv_t_request( OTHER_UUID );
+add_action( 'wp_ajax_pys_openai_api_event', $handler, 10, 0 );
+do_action( 'wp_ajax_pys_openai_api_event' );
+cv_t_check( 'any other request: the OpenAI AJAX handler runs as usual', array( 'wp_ajax_pys_openai_api_event' ) === $handled );
 
 /* ---- Test id from the constant (last: a constant cannot be removed) ------ */
 

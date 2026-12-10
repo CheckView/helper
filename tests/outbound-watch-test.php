@@ -84,8 +84,10 @@ class WP_Error {
 function is_wp_error( $thing ) {
 	return $thing instanceof WP_Error;
 }
+/** The helper's real UUID check writes to another log when the value is not one. The watcher must not use it. */
 function checkview_is_valid_uuid( $uuid ) {
-	return is_string( $uuid ) && 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $uuid );
+	Checkview_Admin_Logs::add( 'ip-logs', 'Invalid UUID [' . $uuid . '].' );
+	return false;
 }
 $GLOBALS['cv_t_ajax'] = false;
 function wp_doing_ajax() {
@@ -194,9 +196,10 @@ foreach ( array( false, 'not-a-uuid', str_repeat( 'x', 500 ) ) as $bad_id ) {
 	$GLOBALS['cv_t_test_id'] = $bad_id;
 	cv_t_call( 'https://api.example.org/' );
 	do_action( 'shutdown' );
-	$ok = isset( $ok ) ? ( $ok && false !== strpos( cv_t_line(), 'during test [unknown]' ) ) : false !== strpos( cv_t_line(), 'during test [unknown]' );
+	$this_ok = false !== strpos( cv_t_line(), 'during test [unknown]' ) && 1 === count( Checkview_Admin_Logs::$lines ) && 0 === strpos( cv_t_line(), 'outbound-logs | ' );
+	$ok      = isset( $ok ) ? ( $ok && $this_ok ) : $this_ok;
 }
-cv_t_check( 'a missing or malformed test id is written as unknown', $ok );
+cv_t_check( 'a missing or malformed test id is written as unknown, and nothing is written to any other log', $ok );
 $GLOBALS['cv_t_test_id'] = TEST_UUID;
 
 echo "\nCalls that were not sent, or failed\n";
@@ -222,12 +225,14 @@ cv_t_call( 'https://abc123def456ghi7.com/' );
 cv_t_call( 'http://10.0.3.12/internal' );
 cv_t_call( 'http://127.0.0.1:9200/_search' );
 cv_t_call( 'http://[::1]/x' );
+cv_t_call( 'http://[::ffff:10.0.3.12]/x' );
+cv_t_call( 'https://abcdefghijklmnopqrst.supabase.co/rest' );
 cv_t_call( 'http://api_gateway.internal/x' );
 do_action( 'shutdown' );
 $line = cv_t_line();
-cv_t_check( 'a first label that looks like a token is written as *', false !== strpos( $line, '*.m.pipedream.net POST x1' ) && false !== strpos( $line, '*.ngrok-free.app POST x1' ) && false !== strpos( $line, '*.fls.doubleclick.net POST x1' ) && false === strpos( $line, 'eoabc123' ) && false === strpos( $line, '0123456789abcdef' ) );
+cv_t_check( 'a first label that looks like a token is written as *', false !== strpos( $line, '*.m.pipedream.net POST x1' ) && false !== strpos( $line, '*.ngrok-free.app POST x1' ) && false !== strpos( $line, '*.fls.doubleclick.net POST x1' ) && false !== strpos( $line, '*.supabase.co POST x1' ) && false === strpos( $line, 'eoabc123' ) && false === strpos( $line, '0123456789abcdef' ) );
 cv_t_check( 'ordinary host names are written in full', false !== strpos( $line, 'api.stripe.com POST x1' ) && false !== strpos( $line, 'checkout-gateway.example.com POST x1' ) && false !== strpos( $line, 'abc123def456ghi7.com POST x1' ) && false !== strpos( $line, 'api_gateway.internal POST x1' ) );
-cv_t_check( 'private and loopback addresses are written as "private address"', false !== strpos( $line, 'private address POST x3' ) && false === strpos( $line, '10.0.3.12' ) && false === strpos( $line, '127.0.0.1' ) );
+cv_t_check( 'private and loopback addresses are written as "private address"', false !== strpos( $line, 'private address POST x4' ) && false === strpos( $line, '10.0.3.12' ) && false === strpos( $line, '127.0.0.1' ) && false === strpos( $line, 'ffff' ) );
 
 echo "\nOdd input\n";
 

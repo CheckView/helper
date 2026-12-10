@@ -43,6 +43,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: CV_T_OLD_VERSIONS=1 php tests/ad-event-mute-test.php
         if: ${{ !cancelled() }}
+      - run: CV_T_NO_VERSIONS=1 php tests/ad-event-mute-test.php
+        if: ${{ !cancelled() }}
       - run: php tests/outbound-watch-test.php
         if: ${{ !cancelled() }}
       - run: php tests/opcache-restrict-test.php

@@ -23,8 +23,9 @@ if ( ! defined( 'WPINC' ) ) {
  *
  * What it sees: calls made through the WordPress HTTP API (`wp_remote_*`)
  * from the test's own requests. A call the site itself refused to send
- * (`WP_HTTP_BLOCK_EXTERNAL`, an unsafe URL) is marked "not sent" and one
- * that failed is marked "failed". It does not see:
+ * (`WP_HTTP_BLOCK_EXTERNAL`) is marked "not sent" and one that failed is
+ * marked "failed". A URL core rejected as unsafe reaches this class without
+ * its address and is counted as "unreadable address". It does not see:
  *   - a plugin that uses its own HTTP client (raw cURL, Guzzle);
  *   - calls made from a scheduled job, or from a background request the
  *     site sends to itself (that request is not a test request);
@@ -37,7 +38,9 @@ if ( ! defined( 'WPINC' ) ) {
  * port, header or body: those carry account ids and keys, and the log can be
  * read in the CheckView dashboard. A first label of a host name that looks
  * like a token (`<id>.m.pipedream.net`) is written as `*`, and a private or
- * reserved IP address as "private address".
+ * reserved IP address as "private address". The token check is a guess by
+ * shape: a short id (ten characters, as AWS API Gateway uses) is written in
+ * full, and a descriptive label with a digit in it may be written as `*`.
  *
  * Created only for a signed CheckView request (`CheckView::is_bot()`). The
  * filter `checkview_outbound_watch_enabled` or the option `cv_outbound_watch`
@@ -124,7 +127,10 @@ class Checkview_Outbound_Watch {
 		 * @since 2.6.7
 		 *
 		 * @param bool $enabled Whether to record. Default true, false when
-		 *                      the option `cv_outbound_watch` is `off`.
+		 *                      the option `cv_outbound_watch` is `off`. Code
+		 *                      should use this filter: a boolean false saved
+		 *                      to the option is stored as an empty string,
+		 *                      which leaves it on.
 		 */
 		if ( ! apply_filters( 'checkview_outbound_watch_enabled', $enabled ) ) {
 			return;
@@ -203,7 +209,17 @@ class Checkview_Outbound_Watch {
 
 		$ip = trim( $host, '[]' );
 		if ( false !== filter_var( $ip, FILTER_VALIDATE_IP ) ) {
-			return false === filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) ? 'private address' : $host;
+			// An IPv4 address wrapped in IPv6 (`::ffff:10.0.0.5`) is judged as
+			// the IPv4 address it is.
+			if ( false !== strpos( $ip, ':' ) && false !== strpos( $ip, '.' ) ) {
+				$ip = substr( $ip, strrpos( $ip, ':' ) + 1 );
+			}
+			$flags = FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+			// PHP 8.2+: also carrier-grade NAT and the other non-global ranges.
+			if ( defined( 'FILTER_FLAG_GLOBAL_RANGE' ) ) {
+				$flags |= FILTER_FLAG_GLOBAL_RANGE;
+			}
+			return false === filter_var( $ip, FILTER_VALIDATE_IP, $flags ) ? 'private address' : $host;
 		}
 
 		if ( null === $this->own_hosts ) {
@@ -221,7 +237,7 @@ class Checkview_Outbound_Watch {
 		// Some services put an account id or the whole secret in the first
 		// label. Write `*` for one that looks like a token.
 		$labels = explode( '.', $host );
-		if ( count( $labels ) > 2 && preg_match( '/^(?=.*[0-9])(?=.*[a-z])[a-z0-9_-]{12,}$|^[0-9a-f]{16,}$|^[0-9]{8,}$/', $labels[0] ) ) {
+		if ( count( $labels ) > 2 && preg_match( '/^(?=.*[0-9])(?=.*[a-z])[a-z0-9_-]{12,}$|^[0-9a-f]{16,}$|^[0-9]{8,}$|^[a-z0-9]{20,}$/', $labels[0] ) ) {
 			$labels[0] = '*';
 			$host      = implode( '.', $labels );
 		}
@@ -259,7 +275,9 @@ class Checkview_Outbound_Watch {
 			} elseif ( function_exists( 'checkview_get_test_id' ) ) {
 				$test_id = (string) checkview_get_test_id();
 			}
-			if ( ! function_exists( 'checkview_is_valid_uuid' ) || ! checkview_is_valid_uuid( $test_id ) ) {
+			// Checked here, not with checkview_is_valid_uuid(): that helper
+			// writes the value to another log when it is not a UUID.
+			if ( ! preg_match( '/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i', $test_id ) ) {
 				$test_id = 'unknown';
 			}
 
