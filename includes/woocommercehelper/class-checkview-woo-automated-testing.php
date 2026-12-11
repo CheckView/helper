@@ -119,6 +119,29 @@ class Checkview_Woo_Automated_Testing {
 	private $test_stampers_registered = false;
 
 	/**
+	 * Per-request memo of the live CheckView test order ids for the
+	 * ShipStation export switch (null until first asked).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var array<int, true>|null
+	 */
+	private $shipstation_test_order_ids = null;
+
+	/**
+	 * MyWorks Sync callbacks moved on or off an order hook while it runs:
+	 * hook name => stack with one entry per run of the hook (a hook can run
+	 * inside itself). `held` lists the callbacks taken off for a test order,
+	 * `restored` the ones put back for a real order that runs inside a test
+	 * order's run. Each callback is array( callback, priority, accepted args ).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @var array<string, array<int, array{held: array, restored: array}>>
+	 */
+	private $myworks_held_callbacks = array();
+
+	/**
 	 * Constructor.
 	 *
 	 * Initiates class properties, adds hooks.
@@ -291,6 +314,44 @@ class Checkview_Woo_Automated_Testing {
 				'checkview_mailchimp_should_push_order'
 			);
 
+			// Order-sync plugins that the webhook filter cannot reach. All
+			// three are registered always-on and do nothing for a real
+			// customer order.
+			//
+			// WooCommerce AvaTax records a paid order with Avalara from
+			// `process_paid_order()` and asks this filter first (checked in
+			// 3.10.1).
+			$this->loader->add_filter(
+				'wc_avatax_record_order_calculation',
+				$this,
+				'checkview_avatax_record_order_calculation',
+				PHP_INT_MAX,
+				2
+			);
+
+			// ShipStation for WooCommerce pulls orders on its own schedule and
+			// asks this filter once per order, in both the legacy export and
+			// the `wc-shipstation/v1/orders` REST route (checked in 5.4.2).
+			$this->loader->add_filter(
+				'woocommerce_shipstation_export_order',
+				$this,
+				'checkview_shipstation_export_order',
+				PHP_INT_MAX,
+				2
+			);
+
+			// MyWorks Sync for QuickBooks Online has no switch, so its
+			// callbacks are taken off the order hook while that hook runs for
+			// a test order. `init @ 99`: after MyWorks has registered its
+			// callbacks (at plugin load) and before any order hook can run.
+			$this->loader->add_action(
+				'init',
+				$this,
+				'checkview_guard_myworks_order_hooks',
+				99,
+				0
+			);
+
 			// MailerLite for WooCommerce kill-switch: strips the plugin's
 			// cart/checkout/order hook callbacks for the current test request.
 			// Registered always-on (NOT inside checkview_test_mode, which skips
@@ -306,6 +367,33 @@ class Checkview_Woo_Automated_Testing {
 				'checkview_mailerlite_killswitch',
 				99,
 				0
+			);
+
+			// Kit (ConvertKit) for WooCommerce kill-switch: strips the
+			// plugin's order and abandoned-cart callbacks for the current test
+			// request, the same way and with the same gate as MailerLite
+			// above (its abandoned-cart email is stored from an admin-ajax
+			// request). Kit builds those objects on `woocommerce_init`, which
+			// runs before `init @ 99`.
+			$this->loader->add_action(
+				'init',
+				$this,
+				'checkview_kit_killswitch',
+				99,
+				0
+			);
+
+			// Kit backstop for requests the kill-switch never sees (a payment
+			// gateway callback that marks the order paid, an admin edit):
+			// Kit's own per-order opt-in switch (checked in 2.2.6). Purchase
+			// data has no switch; `checkview_stamp_suppression()` sets Kit's
+			// own "already sent" record on the test order instead.
+			$this->loader->add_filter(
+				'convertkit_for_woocommerce_order_should_opt_in_customer',
+				$this,
+				'checkview_kit_should_opt_in_customer',
+				PHP_INT_MAX,
+				2
 			);
 
 			// MailerLite order-sync backstop for requests the kill-switch never
@@ -1813,20 +1901,31 @@ class Checkview_Woo_Automated_Testing {
 	 * Returns the IDs of CheckView test orders currently in the store,
 	 * identified by the durable marker set at order creation. Uses two queries
 	 * because WooCommerce offers no single query that ORs a meta key with the
-	 * `payment_method` property. Both are indexed lookups returning the small, short-lived set
-	 * of live test orders.
+	 * `payment_method` property. Both return the small, short-lived set of
+	 * live test orders.
+	 *
+	 * `payment_method` has no index of its own on HPOS stores, so a caller
+	 * that runs often (the ShipStation export switch, once per page of every
+	 * poll) passes `$created_after` to keep both queries inside the recent
+	 * orders. A test order older than that is no longer returned to that
+	 * caller, the same degraded mode as the cap below.
 	 *
 	 * @since 2.2.2
+	 * @since 2.6.7 Added `$created_after`.
 	 *
+	 * @param int $created_after Optional. Only orders created after this Unix
+	 *                           timestamp. 0 (default) for no lower bound.
 	 * @return int[] Order IDs (may be empty).
 	 */
-	private function checkview_get_test_order_ids() {
+	private function checkview_get_test_order_ids( $created_after = 0 ) {
+		$recent = $created_after > 0 ? array( 'date_created' => '>' . (int) $created_after ) : array();
+
 		// Bounded, not `limit => -1`: live test orders number a handful (each
 		// deleted within ~15s–1h). A cap keeps this per-REST-request query cheap
 		// and avoids an unbounded scan if the cleanup cron ever lags; any excess
 		// beyond the cap would be stale garbage and is a tolerable degraded mode.
 		$by_meta = wc_get_orders(
-			array(
+			$recent + array(
 				'limit'        => 500,
 				'type'         => 'shop_order',
 				'meta_key'     => 'payment_made_by', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
@@ -1841,7 +1940,7 @@ class Checkview_Woo_Automated_Testing {
 		}
 
 		$by_gateway = wc_get_orders(
-			array(
+			$recent + array(
 				'limit'          => 500,
 				'type'           => 'shop_order',
 				'payment_method' => 'checkview',
@@ -2043,6 +2142,248 @@ class Checkview_Woo_Automated_Testing {
 	}
 
 	/**
+	 * Keeps WooCommerce AvaTax from recording a CheckView test order with
+	 * Avalara.
+	 *
+	 * AvaTax records a paid order from `process_paid_order()`
+	 * (`woocommerce_payment_complete`, the on-hold/failed to processing
+	 * transitions and any change to `completed`) and voids it only when the
+	 * order is cancelled, never when it is deleted. A test order is deleted,
+	 * so a recorded one would stay in Avalara. All of those paths ask
+	 * `wc_avatax_record_order_calculation` first (checked in 3.10.1). The tax
+	 * estimate at checkout is not affected.
+	 *
+	 * Same gate as the webhook filter
+	 * (`checkview_is_suppressible_test_order()`): a real customer order
+	 * always falls through.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $record Whether AvaTax should record the order.
+	 * @param mixed $order  The order (AvaTax passes a WC_Order).
+	 * @return mixed False for a test order, the incoming value otherwise.
+	 */
+	public function checkview_avatax_record_order_calculation( $record, $order = null ) {
+		if ( ! $record || empty( $order ) || ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
+			return $record;
+		}
+
+		if ( checkview_is_suppressible_test_order( $order ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'AvaTax: kept test order [' . ( is_object( $order ) && method_exists( $order, 'get_id' ) ? (int) $order->get_id() : (int) $order ) . '] out of Avalara.'
+			);
+			return false;
+		}
+
+		return $record;
+	}
+
+	/**
+	 * Keeps CheckView test orders out of ShipStation.
+	 *
+	 * ShipStation for WooCommerce pulls orders on its own schedule (the
+	 * legacy export and the `wc-shipstation/v1/orders` REST route) and asks
+	 * `woocommerce_shipstation_export_order` once per order id (checked in
+	 * 5.4.2). A poll that lands while a test order exists would import it.
+	 *
+	 * Marker, not predicate, like the WooCommerce REST list guard
+	 * (`checkview_exclude_test_orders_from_rest`): every order carrying the
+	 * CheckView marker is skipped, whatever the test's Disable Actions
+	 * setting. The ids are looked up once per request, on the first order the
+	 * export asks about, so a page of real orders costs two small queries and
+	 * no order loads. The lookup only reads orders created in the last week
+	 * (a test order is deleted within the hour), because ShipStation asks on
+	 * every page of every poll. The incident kill switch turns it off.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $export   Whether ShipStation should export the order.
+	 * @param mixed $order_id Order id.
+	 * @return mixed False for a test order, the incoming value otherwise.
+	 */
+	public function checkview_shipstation_export_order( $export, $order_id = 0 ) {
+		if ( ! $export || ! is_numeric( $order_id ) || ! function_exists( 'wc_get_orders' ) ) {
+			return $export;
+		}
+		if ( get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return $export;
+		}
+
+		if ( null === $this->shipstation_test_order_ids ) {
+			$this->shipstation_test_order_ids = array_fill_keys( $this->checkview_get_test_order_ids( time() - WEEK_IN_SECONDS ), true );
+		}
+
+		if ( isset( $this->shipstation_test_order_ids[ (int) $order_id ] ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'ShipStation: kept test order [' . (int) $order_id . '] out of the export.'
+			);
+			return false;
+		}
+
+		return $export;
+	}
+
+	/**
+	 * Registers the guard that keeps MyWorks Sync for QuickBooks Online from
+	 * pushing or queueing a CheckView test order when the order is placed or
+	 * paid.
+	 *
+	 * MyWorks (checked in 3.0.3) has no per-order switch. Its admin object
+	 * handles `woocommerce_payment_complete` (payment push),
+	 * `woocommerce_thankyou` (order push) and, in admin requests,
+	 * `woocommerce_order_status_<status>` for the statuses the store picked.
+	 * Each handler either pushes to QuickBooks at once or adds the order to
+	 * the plugin's queue.
+	 *
+	 * The guard wraps each of those hooks that MyWorks is registered on in
+	 * this request: a callback at the earliest priority takes the MyWorks
+	 * callbacks off the hook when it is running for a test order, and one at
+	 * the latest priority puts them back, so the next order in the same
+	 * request is handled as usual. Nothing changes for a real customer order.
+	 *
+	 * Not covered: a scheduled MyWorks sync that looks for orders it missed
+	 * and runs while the test order still exists.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function checkview_guard_myworks_order_hooks() {
+		if ( ! class_exists( 'MyWorks_WC_QBO_Sync_Admin', false ) ) {
+			return;
+		}
+
+		global $wp_filter;
+		$guarded = 0;
+		foreach ( array_keys( (array) $wp_filter ) as $hook ) {
+			$hook = (string) $hook;
+			if ( 'woocommerce_payment_complete' !== $hook && 'woocommerce_thankyou' !== $hook
+				&& 0 !== strpos( $hook, 'woocommerce_order_status_' ) ) {
+				continue;
+			}
+			if ( ! $this->checkview_myworks_callbacks_on( $hook ) ) {
+				continue;
+			}
+			add_action( $hook, array( $this, 'checkview_myworks_hold_for_test_order' ), PHP_INT_MIN, 1 );
+			add_action( $hook, array( $this, 'checkview_myworks_release' ), PHP_INT_MAX, 0 );
+			++$guarded;
+		}
+
+		// MyWorks is active but none of its order callbacks were found (a
+		// later version may register them elsewhere or later): say so in the
+		// log of a test request, where it matters.
+		if ( 0 === $guarded && defined( 'CHECKVIEW_TEST_ID' ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'MyWorks Sync: no order callbacks found to guard for test [' . CHECKVIEW_TEST_ID . ']. Test orders may reach QuickBooks.'
+			);
+		}
+	}
+
+	/**
+	 * Lists the callbacks MyWorks Sync's admin object has on a hook.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param string $hook Hook name.
+	 * @return array<int, array{0: callable, 1: int, 2: int}> Each entry is
+	 *         array( callback, priority, accepted args ).
+	 */
+	private function checkview_myworks_callbacks_on( $hook ) {
+		global $wp_filter;
+		$found = array();
+
+		if ( ! isset( $wp_filter[ $hook ] ) || ! ( $wp_filter[ $hook ] instanceof WP_Hook ) ) {
+			return $found;
+		}
+		foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
+			foreach ( $callbacks as $cb ) {
+				$fn = isset( $cb['function'] ) ? $cb['function'] : null;
+				if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof MyWorks_WC_QBO_Sync_Admin ) {
+					$found[] = array( $fn, $priority, isset( $cb['accepted_args'] ) ? (int) $cb['accepted_args'] : 1 );
+				}
+			}
+		}
+
+		return $found;
+	}
+
+	/**
+	 * Takes the MyWorks Sync callbacks off the running order hook when it is
+	 * running for a CheckView test order.
+	 *
+	 * Runs first on the hook (`PHP_INT_MIN`) and always records one entry
+	 * for the run, so `checkview_myworks_release()` pairs with it when the
+	 * hook runs inside itself (a parent order completing its sub-orders).
+	 * A real order that runs inside a test order's run gets the callbacks
+	 * back for its own run. The same holds after a run that never reached
+	 * its release (a callback threw): the entry stays, and each later real
+	 * order still gets the callbacks for its run.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $order Order id (every guarded hook passes it first).
+	 * @return void
+	 */
+	public function checkview_myworks_hold_for_test_order( $order = 0 ) {
+		$hook  = current_filter();
+		$entry = array(
+			'held'     => array(),
+			'restored' => array(),
+		);
+
+		if ( ! empty( $order ) && function_exists( 'checkview_is_suppressible_test_order' )
+			&& checkview_is_suppressible_test_order( $order ) ) {
+			$entry['held'] = $this->checkview_myworks_callbacks_on( $hook );
+			foreach ( $entry['held'] as $callback ) {
+				remove_action( $hook, $callback[0], $callback[1] );
+			}
+			if ( $entry['held'] ) {
+				Checkview_Admin_Logs::add(
+					'ip-logs',
+					'MyWorks Sync: held ' . count( $entry['held'] ) . ' callback(s) on ' . $hook . ' for test order [' . ( is_object( $order ) && method_exists( $order, 'get_id' ) ? (int) $order->get_id() : (int) $order ) . '].'
+				);
+			}
+		} elseif ( ! empty( $this->myworks_held_callbacks[ $hook ] ) ) {
+			// Not a test order, inside a run that holds callbacks: give them
+			// back for this run.
+			foreach ( $this->myworks_held_callbacks[ $hook ] as $outer ) {
+				foreach ( $outer['held'] as $callback ) {
+					add_action( $hook, $callback[0], $callback[1], $callback[2] );
+					$entry['restored'][] = $callback;
+				}
+			}
+		}
+
+		$this->myworks_held_callbacks[ $hook ][] = $entry;
+	}
+
+	/**
+	 * Undoes what `checkview_myworks_hold_for_test_order()` did for this run
+	 * of the hook. Runs last on the hook (`PHP_INT_MAX`).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function checkview_myworks_release() {
+		$hook = current_filter();
+		if ( empty( $this->myworks_held_callbacks[ $hook ] ) ) {
+			return;
+		}
+
+		$entry = array_pop( $this->myworks_held_callbacks[ $hook ] );
+		foreach ( $entry['held'] as $callback ) {
+			add_action( $hook, $callback[0], $callback[1], $callback[2] );
+		}
+		foreach ( $entry['restored'] as $callback ) {
+			remove_action( $hook, $callback[0], $callback[1] );
+		}
+	}
+
+	/**
 	 * MailerLite for WooCommerce kill-switch — strips the plugin's hook
 	 * callbacks for the current CheckView test request.
 	 *
@@ -2223,6 +2564,112 @@ class Checkview_Woo_Automated_Testing {
 			'ip-logs',
 			'MailerLite kill-switch: blocked order sync for test order [' . $order_id . '].'
 		);
+	}
+
+	/**
+	 * Kit (ConvertKit) for WooCommerce kill-switch: strips the plugin's order
+	 * and abandoned-cart callbacks for the current CheckView test request.
+	 *
+	 * Kit for WooCommerce (checked in 2.2.6) sends to Kit from:
+	 *   - `CKWC_Order`: `maybe_subscribe_customer` (adds the customer to a
+	 *     form, tag or sequence when the order reaches the store's chosen
+	 *     status) and `send_purchase_data_action` (records the order as a
+	 *     purchase, which also creates the subscriber), both on order hooks;
+	 *   - `CKWC_Abandoned_Cart`: stores the checkout email in the session from
+	 *     admin-ajax `ckwc_abandoned_cart_email` (a scheduled job later tags
+	 *     every session email as an abandoned cart) and removes that tag
+	 *     through the API when the order is placed.
+	 * Neither has a per-request switch, so their callbacks are removed, as for
+	 * MailerLite. Same gate as `checkview_mailerlite_killswitch()`, including
+	 * its admin-ajax fallback to the referrer or cookie test id and the limits
+	 * described there.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @return void
+	 */
+	public function checkview_kit_killswitch() {
+		if ( ! class_exists( 'CKWC_Order', false ) && ! class_exists( 'CKWC_Abandoned_Cart', false ) ) {
+			return;
+		}
+
+		$test_id = $this->checkview_mailerlite_suppressed_test_id();
+		if ( ! $test_id ) {
+			return;
+		}
+
+		$removed = $this->checkview_remove_hooks_by_instance( array( 'CKWC_Order', 'CKWC_Abandoned_Cart' ) );
+		if ( $removed ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'Kit kill-switch: removed ' . $removed . ' Kit for WooCommerce hook callback(s) for test [' . $test_id . '].'
+			);
+		}
+	}
+
+	/**
+	 * Keeps a CheckView test order's customer off the store's Kit list.
+	 *
+	 * Kit for WooCommerce asks this filter before it subscribes the customer
+	 * of an order, in any request (checked in 2.2.6). Same gate as the webhook
+	 * filter (`checkview_is_suppressible_test_order()`): a real customer order
+	 * always falls through.
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param mixed $opt_in   Whether Kit should subscribe the customer.
+	 * @param mixed $order_id Order id.
+	 * @return mixed False for a test order, the incoming value otherwise.
+	 */
+	public function checkview_kit_should_opt_in_customer( $opt_in, $order_id = 0 ) {
+		if ( ! $opt_in || empty( $order_id ) || ! function_exists( 'checkview_is_suppressible_test_order' ) ) {
+			return $opt_in;
+		}
+
+		if ( checkview_is_suppressible_test_order( $order_id ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'Kit: kept the customer of test order [' . (int) $order_id . '] off the Kit list.'
+			);
+			return false;
+		}
+
+		return $opt_in;
+	}
+
+	/**
+	 * Marks a test order as already sent to Kit, so Kit for WooCommerce never
+	 * records it as a purchase.
+	 *
+	 * Kit sends purchase data when the order reaches the store's chosen status
+	 * and has no switch for it. Its `purchase_data_sent()` skips an order when
+	 * `'yes' === $order->get_meta( 'ckwc_purchase_data_sent', true )` and
+	 * `$order->meta_exists( 'ckwc_purchase_data_id' )` (checked in 2.2.6), so
+	 * the id's value does not matter. Kit itself writes the pair with id 0 for
+	 * an order it skips. Written with the suppression record (here and for a
+	 * sub-order in `checkview_inherit_suppression_from_parent()`), so the
+	 * order carries it from its first save. That also covers a status change
+	 * in a later request (a gateway callback) and Kit's "sync past orders"
+	 * tool, which selects orders without the record.
+	 *
+	 * Relies on Kit's own meta keys. If Kit renames them, this fails open
+	 * (the purchase is sent, no error).
+	 *
+	 * @since 2.6.7
+	 *
+	 * @param WC_Order $order Test order, its meta not yet saved.
+	 * @return void
+	 */
+	private function checkview_kit_mark_purchase_sent( $order ) {
+		if ( ! class_exists( 'CKWC_Order', false ) || get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return;
+		}
+		if ( 'yes' === $order->get_meta( 'ckwc_purchase_data_sent' ) ) {
+			return;
+		}
+
+		$order->update_meta_data( 'ckwc_purchase_data_sent', 'yes' );
+		$order->update_meta_data( 'ckwc_purchase_data_id', '0' );
 	}
 
 	/**
@@ -2576,6 +3023,7 @@ class Checkview_Woo_Automated_Testing {
 			return false;
 		}
 		$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, CHECKVIEW_TEST_ID );
+		$this->checkview_kit_mark_purchase_sent( $order );
 
 		// The test's customer (account-required checkout), when it was
 		// stamped before the options were set and so has no record yet.
@@ -2598,6 +3046,8 @@ class Checkview_Woo_Automated_Testing {
 	 * existing order given that parent on this save, and for a sub-order a
 	 * plugin already copied the parent's test id onto. In that test's own
 	 * front-end request the test-mode stampers handle sub-orders instead.
+	 * Kit's purchase record goes with the suppression record, also when only
+	 * that is missing (see `checkview_kit_mark_purchase_sent()`).
 	 *
 	 * @since 2.6.5
 	 *
@@ -2649,7 +3099,11 @@ class Checkview_Woo_Automated_Testing {
 		}
 		$needs_stamp  = '' === $child_test_id;
 		$needs_record = $has_record && $order->get_meta( CheckView::META_SUPPRESS_INTEGRATIONS ) !== $test_id;
-		if ( ! $needs_stamp && ! $needs_record ) {
+		// Kit's "purchase already sent" record goes with the suppression
+		// record, as in `checkview_stamp_suppression()`: purchase data has no
+		// other switch.
+		$needs_kit = $has_record && 'yes' !== $order->get_meta( 'ckwc_purchase_data_sent' );
+		if ( ! $needs_stamp && ! $needs_record && ! $needs_kit ) {
 			return;
 		}
 
@@ -2660,9 +3114,22 @@ class Checkview_Woo_Automated_Testing {
 		if ( $needs_record ) {
 			$order->update_meta_data( CheckView::META_SUPPRESS_INTEGRATIONS, $test_id );
 		}
+		if ( $needs_kit ) {
+			$this->checkview_kit_mark_purchase_sent( $order );
+		}
 
-		$copied = $needs_stamp ? ( $needs_record ? 'stamp and suppression record' : 'stamp' ) : 'suppression record';
-		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView ' . $copied . ' from test order [' . $parent_id . '] to sub-order for test [' . $test_id . '].' );
+		$copied = array();
+		if ( $needs_stamp ) {
+			$copied[] = 'stamp';
+		}
+		if ( $needs_record ) {
+			$copied[] = 'suppression record';
+		}
+		if ( ! $copied ) {
+			// Only Kit's record was missing (written only when Kit is active).
+			return;
+		}
+		Checkview_Admin_Logs::add( 'ip-logs', 'Copied CheckView ' . implode( ' and ', $copied ) . ' from test order [' . $parent_id . '] to sub-order for test [' . $test_id . '].' );
 	}
 
 	/**

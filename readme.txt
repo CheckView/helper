@@ -7,7 +7,7 @@ Tested up to: 7.2
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.6.6
+Stable tag: 2.6.7
 
 [CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
 
@@ -206,6 +206,13 @@ Support and test configuration are handled through the CheckView platform. Pleas
 3. CheckView general settings.
 
 == Changelog ==
+
+= 2.6.7 =
+* WooCommerce: When a test runs with Disable Actions on, its order is no longer recorded with Avalara by WooCommerce AvaTax, or pushed or queued for QuickBooks by MyWorks Sync for QuickBooks Online when the order is placed or paid. A scheduled MyWorks sync that runs while the test order still exists is not covered.
+* WooCommerce: When a test runs with Disable Actions on, Kit (ConvertKit) for WooCommerce no longer adds the test's customer to your Kit list or records the test order as a purchase in Kit. It also no longer keeps the test's checkout email for its abandoned cart tagging.
+* WooCommerce: ShipStation for WooCommerce no longer imports a test order, whatever the test's Disable Actions setting, when it checks the store for new orders while the test order still exists.
+* Tracking: When a test runs with Disable Actions on, the test's page views, cart, checkout and purchase are no longer sent to ad platforms from your site's server by Facebook for WooCommerce (3.3.0 or later), PixelYourSite (11.4.8 or later for all pixels, earlier versions for Meta and most OpenAI events), Pinterest for WooCommerce (1.6.3 or later) or Meta Pixel for WordPress. Before, a test checkout could be counted as a real purchase in ad reporting. On older Facebook for WooCommerce and Pinterest for WooCommerce versions the pixel is switched off for the test's pages instead. Events a plugin sends later from a scheduled job are not covered. Turn Disable Actions off for a test that should reach your Conversions API.
+* Logs: During a test, CheckView now records which hosts your site's server calls through the WordPress HTTP API while it handles the test's own requests: host name, method and count, in a new outbound log. It never writes the full address, query strings, headers, keys or content. Nothing is blocked, delayed or changed. Plugins that use their own HTTP client and calls made later by scheduled jobs are not covered. To turn it off, run `wp option update cv_outbound_watch off` with WP-CLI or return false from the `checkview_outbound_watch_enabled` filter.
 
 = 2.6.6 =
 * WooCommerce: URGENT for stores that use the WooCommerce Stripe Gateway plugin, version 11.3.0 (released December 8th, 2026) or later. Please update now. A CheckView checkout test could leave the store's Stripe in test mode. This is caused by a change in Stripe Gateway 11.3.0. That version began refreshing its saved payment method list during ordinary storefront visits and saving its settings when the list changed. Earlier versions did not do this. CheckView has long put Stripe in test mode for its own test visits only. That has not changed. With the Stripe change a test visit's test mode was saved along with the refreshed settings. The store could not take real payments until someone switched it back. CheckView now keeps the store's real Stripe mode whenever the settings are saved during a test.
@@ -742,6 +749,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.7 =
+ShipStation skips test orders. With Disable Actions on, test orders also stay out of AvaTax, QuickBooks and Kit. Your server no longer reports them to ad platforms via Facebook, Meta Pixel, PixelYourSite or Pinterest. Updating from 2.6.5 or earlier with Stripe? Check Stripe is not in test mode.
 
 = 2.6.6 =
 Urgent for WooCommerce stores on Stripe Gateway 11.3.0 or later: a change in that version of the Stripe plugin lets a CheckView checkout test leave Stripe in test mode and stop real payments. Update now and then check that Stripe is not in test mode.
