@@ -288,7 +288,7 @@ class Checkview_Admin_Settings {
 	}
 
 	/**
-	 * Adds Inspry mention in the admin footer text.
+	 * Adds CheckView mention in the admin footer text.
 	 *
 	 * @since 1.0.0
 	 *
@@ -304,14 +304,20 @@ class Checkview_Admin_Settings {
 			return $footer_text;
 		}
 
+		// White-label mode hides the CheckView name everywhere else on this
+		// page, so the footer must not print it either.
+		if ( 'true' === get_option( 'checkview_hide_me', false ) ) {
+			return $footer_text;
+		}
+
 		// `admin_footer_text` is a filter: core echoes the RETURN value inside
 		// its own <p>. The previous `return _e( ... )` printed early and
 		// returned null, and its trailing </p> closed core's paragraph.
 		return wp_kses(
 			sprintf(
-				/* translators: %s: link to Inspry. */
+				/* translators: %s: link to CheckView. */
 				__( 'Powered by WordPress, Built & Supported by %s', 'checkview' ),
-				'<a href="https://inspry.com" target="_blank" rel="noopener">Inspry</a>'
+				'<a href="https://checkview.io" target="_blank" rel="noopener">CheckView</a>'
 			),
 			array(
 				'a' => array(
