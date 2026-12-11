@@ -304,6 +304,12 @@ class Checkview_Admin_Settings {
 			return $footer_text;
 		}
 
+		// White-label mode hides the CheckView name everywhere else on this
+		// page, so the footer must not print it either.
+		if ( 'true' === get_option( 'checkview_hide_me', false ) ) {
+			return $footer_text;
+		}
+
 		// `admin_footer_text` is a filter: core echoes the RETURN value inside
 		// its own <p>. The previous `return _e( ... )` printed early and
 		// returned null, and its trailing </p> closed core's paragraph.
