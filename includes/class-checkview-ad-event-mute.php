@@ -87,11 +87,13 @@ class Checkview_Ad_Event_Mute {
 
 	/**
 	 * The test id read from the request (parameter, referrer or cookie), or ''
-	 * when there is none. Read once: the request does not change, and a
-	 * malformed id would otherwise write an "Invalid UUID" line on every ask.
-	 * Null until the first read.
+	 * when there is none. Null until the first read. Read once: a malformed
+	 * id would otherwise write an "Invalid UUID" line on every ask. WordPress
+	 * slashes the superglobals and rebuilds `$_REQUEST` after
+	 * `plugins_loaded`, where the first read happens, but a UUID is not
+	 * affected, so a later read could not differ.
 	 *
-	 * @since 2.6.8
+	 * @since 2.6.7
 	 *
 	 * @var string|null
 	 */
@@ -100,7 +102,7 @@ class Checkview_Ad_Event_Mute {
 	/**
 	 * Whether the "helper functions missing" line was written in this request.
 	 *
-	 * @since 2.6.8
+	 * @since 2.6.7
 	 *
 	 * @var bool
 	 */
@@ -247,7 +249,7 @@ class Checkview_Ad_Event_Mute {
 	 * Writes one log line per request when the helper's own lookups are not
 	 * loaded, so nothing can be held.
 	 *
-	 * @since 2.6.8
+	 * @since 2.6.7
 	 *
 	 * @return void
 	 */
@@ -337,11 +339,12 @@ class Checkview_Ad_Event_Mute {
 	/**
 	 * Facebook for WooCommerce: in a held test request, answer the browser's
 	 * "send the events I kept back" call with a 403, as the plugin does itself
-	 * for a browser that has not been through its consent flow ("Missing
-	 * signal state."), before the plugin's own handler runs. Its script
-	 * (`FacebookSignals.release()`, checked in 3.7.8) rejects any answer
-	 * outside 2xx, clears its "releasing" flag and stays held with its queue
-	 * kept: only a successful answer sets it to released and sends the queued
+	 * for a browser that carries no signal-state cookie ("Missing signal
+	 * state."), before the plugin's own handler runs. Its script
+	 * (`FacebookSignals.release()`, read in 3.7.8 on a live store; the class
+	 * is otherwise checked against 3.7.9) rejects any answer outside 2xx and
+	 * clears its "releasing" flag, leaving its held state and queue as they
+	 * were: only a successful answer sets it to released and sends the queued
 	 * events to the pixel.
 	 *
 	 * @since 2.6.7

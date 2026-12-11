@@ -229,6 +229,7 @@ function cv_t_request( $test_id, array $query = array(), $lookup_throws = false 
 	$GLOBALS['cv_t_current']       = array();
 	$GLOBALS['cv_t_test_id']       = $test_id;
 	$GLOBALS['cv_t_lookup_throws'] = $lookup_throws;
+	$GLOBALS['cv_t_lookups']       = 0;
 	$_REQUEST                      = $query;
 	Checkview_Admin_Logs::$lines   = array();
 	$mute                          = new Checkview_Ad_Event_Mute();
@@ -304,8 +305,11 @@ do_action( 'shutdown' );
 cv_t_check( 'nothing is stored or logged', 0 === $GLOBALS['cv_t_transient_writes'] && array() === Checkview_Admin_Logs::$lines );
 
 cv_t_request( OTHER_UUID );
+$lookups = $GLOBALS['cv_t_lookups'];
 cv_t_check( 'a test with Disable Actions off: every plugin keeps its own answer', cv_t_all( cv_t_answers(), false ) );
 cv_t_check( 'and nothing is stored', 0 === $GLOBALS['cv_t_transient_writes'] );
+cv_t_answers();
+cv_t_check( 'a readable id that is not held is looked up once too', 1 === $lookups && $lookups === $GLOBALS['cv_t_lookups'] );
 
 /* ---- A test with Disable Actions on ------------------------------------- */
 
@@ -531,9 +535,12 @@ echo "\nTest id\n";
 
 cv_t_request( false );
 cv_t_check( 'a signed request whose test id cannot be read holds nothing', cv_t_all( cv_t_answers(), false ) );
+// The same request, after the helper defines the constant on `init`: the
+// remembered "no id" from the earlier read must not win over it.
+$lookups = $GLOBALS['cv_t_lookups'];
 define( 'CHECKVIEW_TEST_ID', TEST_UUID );
-cv_t_request( false );
-cv_t_check( 'the test id is taken from CHECKVIEW_TEST_ID when the helper has set it', cv_t_all( cv_t_answers(), true ) );
+cv_t_check( 'the test id is taken from CHECKVIEW_TEST_ID once the helper sets it, in the same request', cv_t_all( cv_t_answers(), true ) );
+cv_t_check( 'and reading the constant does no lookup', $lookups === $GLOBALS['cv_t_lookups'] );
 
 echo "\n";
 $GLOBALS['cv_t_done'] = true;
