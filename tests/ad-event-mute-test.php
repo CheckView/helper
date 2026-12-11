@@ -13,6 +13,7 @@
  *     CV_T_OLD_VERSIONS=1 php tests/ad-event-mute-test.php
  *     CV_T_NO_VERSIONS=1 php tests/ad-event-mute-test.php
  *     CV_T_NO_META=1 php tests/ad-event-mute-test.php
+ *     CV_T_NO_HELPERS=1 php tests/ad-event-mute-test.php
  *
  * The second form is a store on Facebook for WooCommerce older than 3.3.0
  * and Pinterest for WooCommerce older than 1.6.3. The third is a store
@@ -165,14 +166,19 @@ class Checkview_Admin_Logs {
 /** The helper's own lookups (checkview-functions.php), reduced to what they answer. */
 $GLOBALS['cv_t_test_id']       = false;
 $GLOBALS['cv_t_lookup_throws'] = false;
-function checkview_get_test_id() {
-	if ( $GLOBALS['cv_t_lookup_throws'] ) {
-		throw new Error( 'lookup failed' );
+$GLOBALS['cv_t_lookups']       = 0;
+// A run without them is a request where the helper's functions file did not load.
+if ( ! getenv( 'CV_T_NO_HELPERS' ) ) {
+	function checkview_get_test_id() {
+		++$GLOBALS['cv_t_lookups'];
+		if ( $GLOBALS['cv_t_lookup_throws'] ) {
+			throw new Error( 'lookup failed' );
+		}
+		return $GLOBALS['cv_t_test_id'];
 	}
-	return $GLOBALS['cv_t_test_id'];
-}
-function checkview_test_suppression_requested( $test_id ) {
-	return get_option( 'disable_webhooks_' . $test_id ) === 'true' || get_option( 'disable_actions_' . $test_id ) === 'true';
+	function checkview_test_suppression_requested( $test_id ) {
+		return get_option( 'disable_webhooks_' . $test_id ) === 'true' || get_option( 'disable_actions_' . $test_id ) === 'true';
+	}
 }
 
 /** Facebook for WooCommerce and Pinterest for WooCommerce, as far as their versions go. */
@@ -264,12 +270,36 @@ function cv_t_logged( $needle ) {
 
 $old_versions = (bool) getenv( 'CV_T_OLD_VERSIONS' );
 
+/* ---- The helper's functions are not loaded ------------------------------ */
+
+if ( getenv( 'CV_T_NO_HELPERS' ) ) {
+	echo "\nHelper functions not loaded\n";
+	cv_t_test_started( TEST_UUID );
+	cv_t_request( TEST_UUID, array( 'disable_actions' => 'true' ) );
+	cv_t_check( 'nothing is held and nothing fails', cv_t_all( cv_t_answers(), false ) );
+	cv_t_check( 'no marker is written', 0 === $GLOBALS['cv_t_transient_writes'] );
+	$missing = array_filter( Checkview_Admin_Logs::$lines, function ( $l ) { return false !== strpos( $l, 'helper functions were not loaded' ); } );
+	cv_t_check( 'it is said once in the log, however many plugins ask', 1 === count( $missing ) );
+	echo "\n";
+	$GLOBALS['cv_t_done'] = true;
+	if ( $cv_t_failures ) {
+		echo "$cv_t_failures of $cv_t_count checks FAILED\n";
+		exit( 1 );
+	}
+	echo "All $cv_t_count checks passed\n";
+	exit( 0 );
+}
+
 /* ---- Requests that must not be touched ---------------------------------- */
 
 echo "\nRequests that are left alone\n";
 
 cv_t_request( false );
 cv_t_check( 'no test id: every plugin keeps its own answer', cv_t_all( cv_t_answers(), false ) );
+$lookups = $GLOBALS['cv_t_lookups'];
+cv_t_answers();
+cv_t_answers();
+cv_t_check( 'the request\'s test id is looked up once, however many times plugins ask', $lookups === $GLOBALS['cv_t_lookups'] && 1 === $lookups );
 do_action( 'shutdown' );
 cv_t_check( 'nothing is stored or logged', 0 === $GLOBALS['cv_t_transient_writes'] && array() === Checkview_Admin_Logs::$lines );
 

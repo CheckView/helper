@@ -86,6 +86,27 @@ class Checkview_Ad_Event_Mute {
 	private $test_id = '';
 
 	/**
+	 * The test id read from the request (parameter, referrer or cookie), or ''
+	 * when there is none. Read once: the request does not change, and a
+	 * malformed id would otherwise write an "Invalid UUID" line on every ask.
+	 * Null until the first read.
+	 *
+	 * @since 2.6.8
+	 *
+	 * @var string|null
+	 */
+	private $request_test_id = null;
+
+	/**
+	 * Whether the "helper functions missing" line was written in this request.
+	 *
+	 * @since 2.6.8
+	 *
+	 * @var bool
+	 */
+	private $missing_reported = false;
+
+	/**
 	 * Plugins whose switch was used in this request (label => true).
 	 *
 	 * @since 2.6.7
@@ -182,10 +203,21 @@ class Checkview_Ad_Event_Mute {
 				return false;
 			}
 			if ( ! function_exists( 'checkview_get_test_id' ) || ! function_exists( 'checkview_test_suppression_requested' ) ) {
+				// Never intended on a signed request: the helper loads them
+				// before this class. Say so once, or a load-order change would
+				// silently let test events through again.
+				$this->report_missing_helpers();
 				return false;
 			}
 
-			$test_id = ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID ) ? CHECKVIEW_TEST_ID : checkview_get_test_id();
+			if ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID ) {
+				$test_id = CHECKVIEW_TEST_ID;
+			} else {
+				if ( null === $this->request_test_id ) {
+					$this->request_test_id = (string) checkview_get_test_id();
+				}
+				$test_id = $this->request_test_id;
+			}
 			if ( ! $test_id ) {
 				return false;
 			}
@@ -209,6 +241,26 @@ class Checkview_Ad_Event_Mute {
 			// A fault here must never break the page: report as usual.
 			return false;
 		}
+	}
+
+	/**
+	 * Writes one log line per request when the helper's own lookups are not
+	 * loaded, so nothing can be held.
+	 *
+	 * @since 2.6.8
+	 *
+	 * @return void
+	 */
+	private function report_missing_helpers() {
+		if ( $this->missing_reported || ! class_exists( 'Checkview_Admin_Logs' ) ) {
+			return;
+		}
+		$this->missing_reported = true;
+
+		Checkview_Admin_Logs::add(
+			'ip-logs',
+			'Ad events: the helper functions were not loaded, so no server-side ad events were held in this request.'
+		);
 	}
 
 	/**
@@ -284,9 +336,13 @@ class Checkview_Ad_Event_Mute {
 
 	/**
 	 * Facebook for WooCommerce: in a held test request, answer the browser's
-	 * "send the events I kept back" call the way the plugin does when the
-	 * visitor has not consented, before the plugin's own handler runs. Its
-	 * script treats that answer as a release that did not happen.
+	 * "send the events I kept back" call with a 403, as the plugin does itself
+	 * for a browser that has not been through its consent flow ("Missing
+	 * signal state."), before the plugin's own handler runs. Its script
+	 * (`FacebookSignals.release()`, checked in 3.7.8) rejects any answer
+	 * outside 2xx, clears its "releasing" flag and stays held with its queue
+	 * kept: only a successful answer sets it to released and sends the queued
+	 * events to the pixel.
 	 *
 	 * @since 2.6.7
 	 *
