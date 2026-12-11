@@ -288,7 +288,7 @@ class Checkview_Admin_Settings {
 	}
 
 	/**
-	 * Adds Inspry mention in the admin footer text.
+	 * Adds CheckView mention in the admin footer text.
 	 *
 	 * @since 1.0.0
 	 *
@@ -309,9 +309,9 @@ class Checkview_Admin_Settings {
 		// returned null, and its trailing </p> closed core's paragraph.
 		return wp_kses(
 			sprintf(
-				/* translators: %s: link to Inspry. */
+				/* translators: %s: link to CheckView. */
 				__( 'Powered by WordPress, Built & Supported by %s', 'checkview' ),
-				'<a href="https://inspry.com" target="_blank" rel="noopener">Inspry</a>'
+				'<a href="https://checkview.io" target="_blank" rel="noopener">CheckView</a>'
 			),
 			array(
 				'a' => array(
