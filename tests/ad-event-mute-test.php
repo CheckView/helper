@@ -310,8 +310,10 @@ cv_t_check( 'the same request after the test completed: still on', cv_t_all( cv_
 cv_t_request( TEST_UUID );
 cv_t_check( 'a request after the test completed (marker only): all switches are on', cv_t_all( cv_t_answers(), true ) );
 
+$writes = $GLOBALS['cv_t_transient_writes'];
 cv_t_request( OTHER_UUID );
 cv_t_check( 'another test is not affected by that marker', cv_t_all( cv_t_answers(), false ) );
+cv_t_check( 'and no marker is written for it', $writes === $GLOBALS['cv_t_transient_writes'] && false === get_transient( 'checkview_mute_ad_events_' . OTHER_UUID ) );
 
 unset( $GLOBALS['cv_t_transients'][ 'checkview_mute_ad_events_' . TEST_UUID ] );
 cv_t_request( TEST_UUID, array( 'disable_actions' => 'false' ) );
@@ -319,8 +321,10 @@ cv_t_check( 'disable_actions=false in the URL does not turn anything on', cv_t_a
 
 cv_t_test_started( TEST_UUID );
 $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] = 'true';
+$writes = $GLOBALS['cv_t_transient_writes'];
 cv_t_request( TEST_UUID, array( 'disable_actions' => 'true' ) );
 cv_t_check( 'the kill switch leaves every plugin alone', cv_t_all( cv_t_answers(), false ) );
+cv_t_check( 'and writes no marker', $writes === $GLOBALS['cv_t_transient_writes'] );
 unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
 
 cv_t_request( TEST_UUID, array(), true );
