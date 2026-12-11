@@ -150,6 +150,14 @@ class Checkview_Ad_Event_Mute {
 		add_action( 'send_server_events', array( $this, 'drop_meta_pixel_hand_over' ), PHP_INT_MIN, 0 );
 
 		add_action( 'shutdown', array( $this, 'log_held' ), PHP_INT_MAX );
+
+		// Decide now, not only when a plugin first asks. The test's
+		// thank-you page, where Purchase is sent, comes after the test's
+		// options are deleted and carries no setting in its URL: only the
+		// marker can hold it. A store whose plugins send nothing on the
+		// earlier pages (server-side PageView off) would otherwise never
+		// get the marker written.
+		$this->is_muted();
 	}
 
 	/**
@@ -401,7 +409,9 @@ class Checkview_Ad_Event_Mute {
 	 *               otherwise.
 	 */
 	public function hold_meta_pixel( $events ) {
-		if ( empty( $events ) || ! $this->is_muted() ) {
+		// The hook name has no plugin prefix: act only when Meta Pixel for
+		// WordPress is the one asking (its send method lives in this class).
+		if ( empty( $events ) || ! class_exists( 'FacebookPixelPlugin\\Core\\FacebookServerSideEvent', false ) || ! $this->is_muted() ) {
 			return $events;
 		}
 
@@ -420,7 +430,9 @@ class Checkview_Ad_Event_Mute {
 	 * @return void
 	 */
 	public function drop_meta_pixel_hand_over() {
-		if ( ! $this->is_muted() ) {
+		// Unprefixed hook name, as above: leave it alone unless Meta Pixel for
+		// WordPress is loaded (it builds its events with that class first).
+		if ( ! class_exists( 'FacebookPixelPlugin\\Core\\FacebookServerSideEvent', false ) || ! $this->is_muted() ) {
 			return;
 		}
 

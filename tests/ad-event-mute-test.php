@@ -12,6 +12,7 @@
  *     php tests/ad-event-mute-test.php
  *     CV_T_OLD_VERSIONS=1 php tests/ad-event-mute-test.php
  *     CV_T_NO_VERSIONS=1 php tests/ad-event-mute-test.php
+ *     CV_T_NO_META=1 php tests/ad-event-mute-test.php
  *
  * The second form is a store on Facebook for WooCommerce older than 3.3.0
  * and Pinterest for WooCommerce older than 1.6.3. The third is a store
@@ -191,6 +192,13 @@ if ( getenv( 'CV_T_NO_VERSIONS' ) ) {
 	define( 'PINTEREST_FOR_WOOCOMMERCE_VERSION', '1.6.4' );
 }
 
+/** Meta Pixel for WordPress: its send class, unless this run is a store without it. */
+if ( ! getenv( 'CV_T_NO_META' ) ) {
+	class CV_T_Meta_Server_Side_Event {}
+	class_alias( 'CV_T_Meta_Server_Side_Event', 'FacebookPixelPlugin\\Core\\FacebookServerSideEvent' );
+}
+$cv_t_meta = ! getenv( 'CV_T_NO_META' );
+
 /* ---- Code under test ---------------------------------------------------- */
 
 require CHECKVIEW_INC_DIR . 'class-checkview-ad-event-mute.php';
@@ -210,11 +218,11 @@ function cv_t_check( $label, $ok ) {
 	}
 }
 /** A new request: fresh hooks, fresh object, as the helper builds it for a signed request. */
-function cv_t_request( $test_id, array $query = array() ) {
+function cv_t_request( $test_id, array $query = array(), $lookup_throws = false ) {
 	$GLOBALS['cv_t_hooks']         = array();
 	$GLOBALS['cv_t_current']       = array();
 	$GLOBALS['cv_t_test_id']       = $test_id;
-	$GLOBALS['cv_t_lookup_throws'] = false;
+	$GLOBALS['cv_t_lookup_throws'] = $lookup_throws;
 	$_REQUEST                      = $query;
 	Checkview_Admin_Logs::$lines   = array();
 	$mute                          = new Checkview_Ad_Event_Mute();
@@ -235,8 +243,7 @@ function cv_t_answers() {
 		'pys_skip'           => apply_filters( 'pys_rest_skip_bot_events', false, null ),
 		'pys_disable_send'   => apply_filters( 'pys_disable_server_event_filter', false ),
 		'pinterest_capi'     => apply_filters( 'woocommerce_pinterest_disable_conversions_api_user_consent', false ),
-		'meta_pixel_held'    => array() === apply_filters( 'before_conversions_api_event_sent', array( 'PageView' ) ),
-	);
+	) + ( $GLOBALS['cv_t_meta'] ? array( 'meta_pixel_held' => array() === apply_filters( 'before_conversions_api_event_sent', array( 'PageView' ) ) ) : array() );
 }
 function cv_t_all( array $answers, $expected ) {
 	foreach ( $answers as $answer ) {
@@ -279,7 +286,15 @@ cv_t_request( TEST_UUID, array( 'disable_actions' => 'true' ) );
 cv_t_check( 'first request (setting only in the URL): all switches are on', cv_t_all( cv_t_answers(), true ) );
 cv_t_check( 'the marker for later requests is written once', 1 === $GLOBALS['cv_t_transient_writes'] && 1 === get_transient( 'checkview_mute_ad_events_' . TEST_UUID ) );
 do_action( 'shutdown' );
-cv_t_check( 'one log line names the four plugins and the test', 1 === count( Checkview_Admin_Logs::$lines ) && cv_t_logged( 'Facebook for WooCommerce, PixelYourSite, Pinterest for WooCommerce, Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
+cv_t_check( 'one log line names the plugins and the test', 1 === count( Checkview_Admin_Logs::$lines ) && cv_t_logged( 'Facebook for WooCommerce, PixelYourSite, Pinterest for WooCommerce' . ( $cv_t_meta ? ', Meta Pixel for WordPress' : '' ) . ' for test [' . TEST_UUID . ']' ) );
+
+// A store whose plugins send nothing before the thank-you page: the first
+// request still leaves the marker, with no plugin asking at all.
+unset( $GLOBALS['cv_t_transients'][ 'checkview_mute_ad_events_' . TEST_UUID ] );
+cv_t_request( TEST_UUID, array( 'disable_actions' => 'true' ) );
+cv_t_check( 'first request where no plugin asks: the marker is written anyway', 1 === get_transient( 'checkview_mute_ad_events_' . TEST_UUID ) );
+do_action( 'shutdown' );
+cv_t_check( 'and nothing is logged as held', array() === Checkview_Admin_Logs::$lines );
 
 // A later request of the test: options set, nothing in the URL.
 cv_t_test_started( TEST_UUID );
@@ -298,8 +313,8 @@ cv_t_check( 'a request after the test completed (marker only): all switches are 
 cv_t_request( OTHER_UUID );
 cv_t_check( 'another test is not affected by that marker', cv_t_all( cv_t_answers(), false ) );
 
-cv_t_request( TEST_UUID, array( 'disable_actions' => 'false' ) );
 unset( $GLOBALS['cv_t_transients'][ 'checkview_mute_ad_events_' . TEST_UUID ] );
+cv_t_request( TEST_UUID, array( 'disable_actions' => 'false' ) );
 cv_t_check( 'disable_actions=false in the URL does not turn anything on', cv_t_all( cv_t_answers(), false ) );
 
 cv_t_test_started( TEST_UUID );
@@ -308,8 +323,7 @@ cv_t_request( TEST_UUID, array( 'disable_actions' => 'true' ) );
 cv_t_check( 'the kill switch leaves every plugin alone', cv_t_all( cv_t_answers(), false ) );
 unset( $GLOBALS['cv_t_options']['cv_suppression_kill_switch'] );
 
-cv_t_request( TEST_UUID );
-$GLOBALS['cv_t_lookup_throws'] = true;
+cv_t_request( TEST_UUID, array(), true );
 cv_t_check( 'a failing lookup leaves every plugin alone (no error escapes)', cv_t_all( cv_t_answers(), false ) );
 
 cv_t_request( TEST_UUID, array( 'disable_webhooks' => 'true' ) );
@@ -434,34 +448,48 @@ echo "\nMeta Pixel for WordPress\n";
 
 $events = array( 'Purchase', 'AddToCart' );
 
-cv_t_request( TEST_UUID );
-cv_t_check( 'held test request: the send gets an empty list, so nothing is sent', array() === apply_filters( 'before_conversions_api_event_sent', $events ) );
-do_action( 'shutdown' );
-cv_t_check( 'the log line names Meta Pixel', cv_t_logged( 'Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
+if ( ! $cv_t_meta ) {
+	// A store without Meta Pixel for WordPress: its two hook names carry no
+	// plugin prefix, so whatever else uses them is left alone, even in a held
+	// test request.
+	cv_t_request( TEST_UUID );
+	cv_t_check( 'no Meta Pixel: a held test request leaves the unprefixed send filter alone', $events === apply_filters( 'before_conversions_api_event_sent', $events ) );
+	$launched = array();
+	add_action( 'send_server_events', $launch, 10, 1 );
+	do_action( 'send_server_events', $events, 2 );
+	cv_t_check( 'and the unprefixed hand-over action runs as usual', array( 'send_server_events' ) === $launched );
+	do_action( 'shutdown' );
+	cv_t_check( 'nothing is logged for Meta Pixel', ! cv_t_logged( 'Meta Pixel' ) );
+} else {
+	cv_t_request( TEST_UUID );
+	cv_t_check( 'held test request: the send gets an empty list, so nothing is sent', array() === apply_filters( 'before_conversions_api_event_sent', $events ) );
+	do_action( 'shutdown' );
+	cv_t_check( 'the log line names Meta Pixel', cv_t_logged( 'Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
 
-cv_t_request( OTHER_UUID );
-cv_t_check( 'any other request: the events are sent as they are', $events === apply_filters( 'before_conversions_api_event_sent', $events ) );
+	cv_t_request( OTHER_UUID );
+	cv_t_check( 'any other request: the events are sent as they are', $events === apply_filters( 'before_conversions_api_event_sent', $events ) );
 
-cv_t_request( TEST_UUID );
-cv_t_check( 'an empty list stays empty and is not logged as held', array() === apply_filters( 'before_conversions_api_event_sent', array() ) );
-do_action( 'shutdown' );
-cv_t_check( 'no log line for it', array() === Checkview_Admin_Logs::$lines );
+	cv_t_request( TEST_UUID );
+	cv_t_check( 'an empty list stays empty and is not logged as held', array() === apply_filters( 'before_conversions_api_event_sent', array() ) );
+	do_action( 'shutdown' );
+	cv_t_check( 'no log line for it', array() === Checkview_Admin_Logs::$lines );
 
-// The page's own events, handed to the plugin's background request.
-$launched = array();
-cv_t_request( TEST_UUID );
-add_action( 'send_server_events', $launch, 10, 1 );
-do_action( 'send_server_events', $events, 2 );
-cv_t_check( 'held test request: nothing is handed to the background request', array() === $launched );
-do_action( 'send_server_events', array( 'PageView' ), 1 );
-cv_t_check( 'a second hand-over in the same request (the footer) is stopped too', array() === $launched );
-do_action( 'shutdown' );
-cv_t_check( 'it is logged', cv_t_logged( 'Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
+	// The page's own events, handed to the plugin's background request.
+	$launched = array();
+	cv_t_request( TEST_UUID );
+	add_action( 'send_server_events', $launch, 10, 1 );
+	do_action( 'send_server_events', $events, 2 );
+	cv_t_check( 'held test request: nothing is handed to the background request', array() === $launched );
+	do_action( 'send_server_events', array( 'PageView' ), 1 );
+	cv_t_check( 'a second hand-over in the same request (the footer) is stopped too', array() === $launched );
+	do_action( 'shutdown' );
+	cv_t_check( 'it is logged', cv_t_logged( 'Meta Pixel for WordPress for test [' . TEST_UUID . ']' ) );
 
-cv_t_request( OTHER_UUID );
-add_action( 'send_server_events', $launch, 10, 1 );
-do_action( 'send_server_events', $events, 2 );
-cv_t_check( 'any other request: the hand-over runs as usual', array( 'send_server_events' ) === $launched );
+	cv_t_request( OTHER_UUID );
+	add_action( 'send_server_events', $launch, 10, 1 );
+	do_action( 'send_server_events', $events, 2 );
+	cv_t_check( 'any other request: the hand-over runs as usual', array( 'send_server_events' ) === $launched );
+}
 
 /* ---- Test id from the constant (last: a constant cannot be removed) ------ */
 
