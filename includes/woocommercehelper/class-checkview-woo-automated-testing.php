@@ -96,17 +96,6 @@ class Checkview_Woo_Automated_Testing {
 	private $parent_is_test_order = array();
 
 	/**
-	 * Runs of the two order hooks in progress, by hook name, with the
-	 * WooCommerce phone alert callbacks each one took off (`held`) or gave
-	 * back (`restored`). Same shape as `$myworks_held_callbacks`.
-	 *
-	 * @since 2.6.8
-	 *
-	 * @var array<string, array<int, array{held: array, restored: array}>>
-	 */
-	private $held_push_callbacks = array();
-
-	/**
 	 * Per-request memo: parent order id => whether it carries this test's
 	 * suppression record (`CheckView::META_SUPPRESS_INTEGRATIONS`).
 	 *
@@ -372,8 +361,8 @@ class Checkview_Woo_Automated_Testing {
 			);
 
 			// WooCommerce's phone alert for a new order (WooCommerce mobile app)
-			// has no per-order switch either, so it is taken off the order
-			// hooks the same way. `init @ 99`: WooCommerce registers it on
+			// has no per-order switch either, so its callbacks are wrapped to
+			// skip a test order. `init @ 99`: WooCommerce registers them on
 			// `init @ 10`.
 			$this->loader->add_action(
 				'init',
@@ -2417,8 +2406,8 @@ class Checkview_Woo_Automated_Testing {
 	}
 
 	/**
-	 * Registers the guard that keeps WooCommerce from sending a "new order"
-	 * alert to the store's phones for a CheckView test order.
+	 * Keeps WooCommerce from sending a "new order" alert to the store's phones
+	 * for a CheckView test order.
 	 *
 	 * WooCommerce sends these itself to every phone with the WooCommerce
 	 * mobile app (`NewOrderNotificationTrigger`, checked in 11.3.2) when an
@@ -2426,9 +2415,16 @@ class Checkview_Woo_Automated_Testing {
 	 * deletes the order soon after, so the alert leads to an order that is
 	 * not there. There is no per-order switch.
 	 *
-	 * On both order hooks a callback at the earliest priority takes the alert
-	 * off while the hook runs for a test order, and one at the latest priority
-	 * puts it back. Nothing changes for a real customer order.
+	 * Each of the trigger's callbacks is replaced, once per request, by one at
+	 * the same place that calls it unless the order is a test order. Nothing is
+	 * added or removed while a hook runs, so an order saved inside another
+	 * order's run, or a callback that throws, cannot cost a real order its
+	 * alert.
+	 *
+	 * Marker, not predicate, like the ShipStation guard: a test order never
+	 * alerts the merchant, whatever the test's Disable Actions setting, just
+	 * as its "new order" email goes to CheckView instead of the store. The
+	 * incident kill switch turns the guard off.
 	 *
 	 * Not covered: alerts WordPress.com sends on its own from Jetpack's order
 	 * sync (WooCommerce before 10.7, or with this feature switched off).
@@ -2443,83 +2439,42 @@ class Checkview_Woo_Automated_Testing {
 		}
 
 		foreach ( array( 'woocommerce_new_order', 'woocommerce_order_status_changed' ) as $hook ) {
-			add_action( $hook, array( $this, 'checkview_hold_woo_push_alert' ), PHP_INT_MIN, 4 );
-			add_action( $hook, array( $this, 'checkview_release_woo_push_alert' ), PHP_INT_MAX, 0 );
-		}
-	}
-
-	/**
-	 * Takes WooCommerce's phone alert off the running order hook when it is
-	 * running for a CheckView test order.
-	 *
-	 * Marker, not predicate, like the ShipStation guard: a test order never
-	 * alerts the merchant, whatever the test's Disable Actions setting, just
-	 * as its "new order" email goes to CheckView instead of the store.
-	 *
-	 * Always records one entry for the run, so a run inside another run of
-	 * the same hook (a plugin that creates or completes a second order) is
-	 * handled on its own: a real order inside a test order's run gets the
-	 * alert back for its run only. The same holds after a run that never
-	 * reached its release (a callback threw).
-	 *
-	 * @since 2.6.8
-	 *
-	 * @param mixed ...$args Hook arguments. The order is the last one:
-	 *                       `( id, order )` or `( id, from, to, order )`.
-	 * @return void
-	 */
-	public function checkview_hold_woo_push_alert( ...$args ) {
-		$hook  = current_filter();
-		$order = end( $args );
-		$entry = array(
-			'held'     => array(),
-			'restored' => array(),
-		);
-
-		if ( $this->checkview_is_marked_test_order( $order ) && get_option( 'cv_suppression_kill_switch' ) !== 'true' ) {
-			$entry['held'] = $this->checkview_callbacks_on( $hook, self::WOO_PUSH_TRIGGER );
-			foreach ( $entry['held'] as $callback ) {
-				remove_action( $hook, $callback[0], $callback[1] );
-			}
-			if ( $entry['held'] ) {
-				Checkview_Admin_Logs::add(
-					'ip-logs',
-					'WooCommerce app: no phone alert for test order [' . (int) $order->get_id() . '] on ' . $hook . '.'
+			foreach ( $this->checkview_callbacks_on( $hook, self::WOO_PUSH_TRIGGER ) as $callback ) {
+				$alert = $callback[0];
+				remove_action( $hook, $alert, $callback[1] );
+				add_action(
+					$hook,
+					function ( ...$args ) use ( $alert ) {
+						if ( ! $this->checkview_skip_woo_push_alert( end( $args ) ) ) {
+							call_user_func_array( $alert, $args );
+						}
+					},
+					$callback[1],
+					$callback[2]
 				);
 			}
-		} elseif ( ! empty( $this->held_push_callbacks[ $hook ] ) ) {
-			foreach ( $this->held_push_callbacks[ $hook ] as $outer ) {
-				foreach ( $outer['held'] as $callback ) {
-					add_action( $hook, $callback[0], $callback[1], $callback[2] );
-					$entry['restored'][] = $callback;
-				}
-			}
 		}
-
-		$this->held_push_callbacks[ $hook ][] = $entry;
 	}
 
 	/**
-	 * Undoes what `checkview_hold_woo_push_alert()` did for this run of the
-	 * hook. Runs last on the hook (`PHP_INT_MAX`).
+	 * Whether WooCommerce's phone alert should be skipped for an order.
 	 *
 	 * @since 2.6.8
 	 *
-	 * @return void
+	 * @param mixed $order Order object: the last argument of both order hooks,
+	 *                     `( id, order )` and `( id, from, to, order )`.
+	 * @return bool
 	 */
-	public function checkview_release_woo_push_alert() {
-		$hook = current_filter();
-		if ( empty( $this->held_push_callbacks[ $hook ] ) ) {
-			return;
+	private function checkview_skip_woo_push_alert( $order ) {
+		if ( ! $this->checkview_is_marked_test_order( $order ) || get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return false;
 		}
 
-		$entry = array_pop( $this->held_push_callbacks[ $hook ] );
-		foreach ( $entry['held'] as $callback ) {
-			add_action( $hook, $callback[0], $callback[1], $callback[2] );
-		}
-		foreach ( $entry['restored'] as $callback ) {
-			remove_action( $hook, $callback[0], $callback[1] );
-		}
+		Checkview_Admin_Logs::add(
+			'ip-logs',
+			'WooCommerce app: no phone alert for test order [' . (int) $order->get_id() . '] on ' . current_filter() . '.'
+		);
+		return true;
 	}
 
 	/**

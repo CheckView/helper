@@ -212,18 +212,17 @@ function cv_t_place( WC_Order $order ) {
 	do_action( 'woocommerce_new_order', $order->get_id(), $order );
 	do_action( 'woocommerce_order_status_changed', $order->get_id(), 'pending', 'completed', $order );
 }
-function cv_t_trigger_state( $push ) {
-	$state = array();
-	foreach ( $GLOBALS['wp_filter'] as $hook => $wp_hook ) {
-		foreach ( $wp_hook->callbacks as $priority => $callbacks ) {
+/** Priority and accepted args of everything at WooCommerce's place on the two hooks. */
+function cv_t_slots() {
+	$slots = array();
+	foreach ( array( 'woocommerce_new_order', 'woocommerce_order_status_changed' ) as $hook ) {
+		foreach ( $GLOBALS['wp_filter'][ $hook ]->callbacks as $priority => $callbacks ) {
 			foreach ( $callbacks as $entry ) {
-				if ( is_array( $entry['function'] ) && $entry['function'][0] === $push ) {
-					$state[] = $hook . ':' . $priority . ':' . $entry['accepted_args'];
-				}
+				$slots[] = $hook . ':' . $priority . ':' . $entry['accepted_args'];
 			}
 		}
 	}
-	return $state;
+	return $slots;
 }
 
 $real = new WC_Order( 10 );
@@ -238,7 +237,6 @@ if ( getenv( 'CV_T_NO_PUSH' ) ) {
 	cv_t_check( 'and nothing is logged', array() === Checkview_Admin_Logs::$lines );
 } else {
 	list( $push, $other ) = cv_t_boot();
-	$registered           = cv_t_trigger_state( $push );
 	cv_t_place( $real );
 	cv_t_check( 'a real order alerts the store, both hooks', array( 'new:10', 'status:10' ) === $push->alerts );
 	cv_t_check( 'a real order logs nothing', array() === Checkview_Admin_Logs::$lines );
@@ -250,7 +248,10 @@ if ( getenv( 'CV_T_NO_PUSH' ) ) {
 	cv_t_place( $card );
 	cv_t_check( 'a test order paid another way (Stripe test card) does not', array( 'new:10', 'status:10' ) === $push->alerts );
 
-	cv_t_check( 'WooCommerce\'s callbacks are back exactly as registered', $registered === cv_t_trigger_state( $push ) && 2 === count( $registered ) );
+	cv_t_check(
+		'each alert keeps WooCommerce\'s priority and argument count, and there is one of each',
+		array( 'woocommerce_new_order:1:1', 'woocommerce_new_order:10:2', 'woocommerce_new_order:20:1', 'woocommerce_order_status_changed:1:1', 'woocommerce_order_status_changed:10:4', 'woocommerce_order_status_changed:20:1' ) === cv_t_slots()
+	);
 	cv_t_place( $real );
 	cv_t_check( 'the next real order in the same request alerts the store', array( 'new:10', 'status:10', 'new:10', 'status:10' ) === $push->alerts );
 
@@ -268,7 +269,6 @@ if ( getenv( 'CV_T_NO_PUSH' ) ) {
 		foreach ( array( array( $test, $real ), array( $real, $test ), array( $test, $sub ) ) as $pair ) {
 			list( $outer, $inner ) = $pair;
 			list( $push )          = cv_t_boot();
-			$registered            = cv_t_trigger_state( $push );
 			add_action(
 				'woocommerce_new_order',
 				function ( $order_id ) use ( $outer, $inner ) {
@@ -280,11 +280,48 @@ if ( getenv( 'CV_T_NO_PUSH' ) ) {
 			);
 			do_action( 'woocommerce_new_order', $outer->get_id(), $outer );
 			$expected = in_array( $real, $pair, true ) ? array( 'new:10' ) : array();
-			cv_t_check( "order {$inner->get_id()} inside order {$outer->get_id()}'s run at priority $at: one alert per real order, none per test order, callbacks back", $expected === $push->alerts && $registered === cv_t_trigger_state( $push ) );
+			cv_t_check( "order {$inner->get_id()} inside order {$outer->get_id()}'s run at priority $at: one alert per real order, none per test order", $expected === $push->alerts );
 		}
 	}
 
-	// A callback that throws: the release never runs for that order.
+	// Three deep: a test order saves a real one, which saves another real one.
+	$real2        = new WC_Order( 11 );
+	list( $push ) = cv_t_boot();
+	add_action(
+		'woocommerce_new_order',
+		function ( $order_id ) use ( $real, $real2 ) {
+			if ( 20 === $order_id ) {
+				do_action( 'woocommerce_new_order', 10, $real );
+			} elseif ( 10 === $order_id ) {
+				do_action( 'woocommerce_new_order', 11, $real2 );
+			}
+		},
+		5
+	);
+	do_action( 'woocommerce_new_order', 20, $test );
+	cv_t_check( 'a test order that saves a real order that saves another: both real orders alert, the test order does not', array( 'new:11', 'new:10' ) === $push->alerts );
+
+	// A real order's run throws inside a test order's run (WooCommerce catches it).
+	list( $push ) = cv_t_boot();
+	add_action(
+		'woocommerce_new_order',
+		function ( $order_id ) use ( $real ) {
+			if ( 20 === $order_id ) {
+				try {
+					do_action( 'woocommerce_new_order', 10, $real );
+				} catch ( RuntimeException $e ) {
+					array_pop( $GLOBALS['wp_current_filter'] );
+				}
+			} elseif ( 10 === $order_id ) {
+				throw new RuntimeException( 'x' );
+			}
+		},
+		5
+	);
+	do_action( 'woocommerce_new_order', 20, $test );
+	cv_t_check( 'a nested run that throws does not bring the test order\'s alert back', array() === $push->alerts );
+
+	// A callback that throws on a test order.
 	list( $push ) = cv_t_boot();
 	add_action(
 		'woocommerce_new_order',
