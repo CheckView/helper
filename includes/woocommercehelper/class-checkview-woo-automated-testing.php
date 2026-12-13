@@ -2411,7 +2411,8 @@ class Checkview_Woo_Automated_Testing {
 	 *
 	 * WooCommerce sends these itself to every phone with the WooCommerce
 	 * mobile app (`NewOrderNotificationTrigger`, checked in 11.3.2) when an
-	 * order is created with, or moves to, a paid or on-hold status. CheckView
+	 * order is created with, or moves to, a status that counts as a placed
+	 * order (processing, completed, on-hold and a few more). CheckView
 	 * deletes the order soon after, so the alert leads to an order that is
 	 * not there. There is no per-order switch.
 	 *
@@ -2479,9 +2480,8 @@ class Checkview_Woo_Automated_Testing {
 
 	/**
 	 * Whether an order object is a CheckView test order, in any request: paid
-	 * with the CheckView gateway, or carrying one of CheckView's marks (a
-	 * sub-order made later by another plugin only has the test id). In the
-	 * test's own request the order counts before it is marked.
+	 * with the CheckView gateway, or carrying one of CheckView's marks. In
+	 * the test's own request the order counts before it is marked.
 	 *
 	 * Reads the object only, no query for a real order outside a test.
 	 *
