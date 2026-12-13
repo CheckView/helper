@@ -2540,9 +2540,12 @@ class Checkview_Woo_Automated_Testing {
 			return false;
 		}
 
+		// The validator logs an empty id, and a real order never has one.
+		$test_id = (string) $order->get_meta( CheckView::PARAM_TEST_ID );
+
 		return 'checkview' === $order->get_payment_method( 'edit' )
 			|| 'checkview' === $order->get_meta( 'payment_made_by' )
-			|| checkview_is_valid_uuid( (string) $order->get_meta( CheckView::PARAM_TEST_ID ) )
+			|| ( '' !== $test_id && checkview_is_valid_uuid( $test_id ) )
 			|| ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID && $this->checkview_is_test_checkout_order( $order ) );
 	}
 

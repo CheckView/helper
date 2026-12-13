@@ -92,6 +92,9 @@ function add_action( $hook, $cb, $priority = 10, $accepted_args = 1 ) {
 	}
 	$GLOBALS['wp_filter'][ $hook ]->add( $cb, $priority, $accepted_args );
 }
+function add_filter( $hook, $cb, $priority = 10, $accepted_args = 1 ) {
+	add_action( $hook, $cb, $priority, $accepted_args );
+}
 function remove_action( $hook, $cb, $priority = 10 ) {
 	$GLOBALS['wp_filter'][ $hook ]->remove( $cb, $priority );
 }
@@ -108,6 +111,9 @@ function current_filter() {
 $GLOBALS['cv_t_options'] = array();
 function get_option( $name, $default = false ) {
 	return $GLOBALS['cv_t_options'][ $name ] ?? $default;
+}
+function is_wp_error( $thing ) {
+	return false;
 }
 class Checkview_Admin_Logs {
 	public static $lines = array();
