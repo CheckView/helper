@@ -96,12 +96,13 @@ class Checkview_Woo_Automated_Testing {
 	private $parent_is_test_order = array();
 
 	/**
-	 * WooCommerce phone alert callbacks taken off a running order hook for a
-	 * test order, each as array( hook, callback, priority, accepted args ).
+	 * Runs of the two order hooks in progress, by hook name, with the
+	 * WooCommerce phone alert callbacks each one took off (`held`) or gave
+	 * back (`restored`). Same shape as `$myworks_held_callbacks`.
 	 *
 	 * @since 2.6.8
 	 *
-	 * @var array<int, array{0: string, 1: callable, 2: int, 3: int}>
+	 * @var array<string, array<int, array{held: array, restored: array}>>
 	 */
 	private $held_push_callbacks = array();
 
@@ -2293,7 +2294,7 @@ class Checkview_Woo_Automated_Testing {
 				&& 0 !== strpos( $hook, 'woocommerce_order_status_' ) ) {
 				continue;
 			}
-			if ( ! $this->checkview_myworks_callbacks_on( $hook ) ) {
+			if ( ! $this->checkview_callbacks_on( $hook, 'MyWorks_WC_QBO_Sync_Admin' ) ) {
 				continue;
 			}
 			add_action( $hook, array( $this, 'checkview_myworks_hold_for_test_order' ), PHP_INT_MIN, 1 );
@@ -2313,15 +2314,17 @@ class Checkview_Woo_Automated_Testing {
 	}
 
 	/**
-	 * Lists the callbacks MyWorks Sync's admin object has on a hook.
+	 * Lists the callbacks objects of a class have on a hook.
 	 *
 	 * @since 2.6.7
+	 * @since 2.6.8 Takes the class; was MyWorks Sync only.
 	 *
-	 * @param string $hook Hook name.
+	 * @param string $hook       Hook name.
+	 * @param string $class_name Class of the callbacks' object.
 	 * @return array<int, array{0: callable, 1: int, 2: int}> Each entry is
 	 *         array( callback, priority, accepted args ).
 	 */
-	private function checkview_myworks_callbacks_on( $hook ) {
+	private function checkview_callbacks_on( $hook, $class_name ) {
 		global $wp_filter;
 		$found = array();
 
@@ -2331,7 +2334,7 @@ class Checkview_Woo_Automated_Testing {
 		foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
 			foreach ( $callbacks as $cb ) {
 				$fn = isset( $cb['function'] ) ? $cb['function'] : null;
-				if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof MyWorks_WC_QBO_Sync_Admin ) {
+				if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof $class_name ) {
 					$found[] = array( $fn, $priority, isset( $cb['accepted_args'] ) ? (int) $cb['accepted_args'] : 1 );
 				}
 			}
@@ -2366,7 +2369,7 @@ class Checkview_Woo_Automated_Testing {
 
 		if ( ! empty( $order ) && function_exists( 'checkview_is_suppressible_test_order' )
 			&& checkview_is_suppressible_test_order( $order ) ) {
-			$entry['held'] = $this->checkview_myworks_callbacks_on( $hook );
+			$entry['held'] = $this->checkview_callbacks_on( $hook, 'MyWorks_WC_QBO_Sync_Admin' );
 			foreach ( $entry['held'] as $callback ) {
 				remove_action( $hook, $callback[0], $callback[1] );
 			}
@@ -2451,11 +2454,13 @@ class Checkview_Woo_Automated_Testing {
 	 *
 	 * Marker, not predicate, like the ShipStation guard: a test order never
 	 * alerts the merchant, whatever the test's Disable Actions setting, just
-	 * as its "new order" email goes to CheckView instead of the store. The
-	 * order object comes with both hooks, so a real order costs no query.
+	 * as its "new order" email goes to CheckView instead of the store.
 	 *
-	 * A real order that runs inside a test order's run gets the alert back
-	 * first. The incident kill switch turns the guard off.
+	 * Always records one entry for the run, so a run inside another run of
+	 * the same hook (a plugin that creates or completes a second order) is
+	 * handled on its own: a real order inside a test order's run gets the
+	 * alert back for its run only. The same holds after a run that never
+	 * reached its release (a callback threw).
 	 *
 	 * @since 2.6.8
 	 *
@@ -2464,57 +2469,81 @@ class Checkview_Woo_Automated_Testing {
 	 * @return void
 	 */
 	public function checkview_hold_woo_push_alert( ...$args ) {
-		$this->checkview_release_woo_push_alert();
-
+		$hook  = current_filter();
 		$order = end( $args );
-		if ( ! $order instanceof WC_Order || get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
-			return;
-		}
+		$entry = array(
+			'held'     => array(),
+			'restored' => array(),
+		);
 
-		$is_test_order = 'checkview' === $order->get_payment_method( 'edit' )
-			|| 'checkview' === $order->get_meta( 'payment_made_by' )
-			|| ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID && $this->checkview_is_test_checkout_order( $order ) );
-		if ( ! $is_test_order ) {
-			return;
-		}
-
-		global $wp_filter;
-		$hook    = current_filter();
-		$trigger = self::WOO_PUSH_TRIGGER;
-		if ( ! isset( $wp_filter[ $hook ] ) || ! ( $wp_filter[ $hook ] instanceof WP_Hook ) ) {
-			return;
-		}
-		foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
-			foreach ( $callbacks as $cb ) {
-				$fn = isset( $cb['function'] ) ? $cb['function'] : null;
-				if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof $trigger ) {
-					$this->held_push_callbacks[] = array( $hook, $fn, $priority, isset( $cb['accepted_args'] ) ? (int) $cb['accepted_args'] : 1 );
+		if ( $this->checkview_is_marked_test_order( $order ) && get_option( 'cv_suppression_kill_switch' ) !== 'true' ) {
+			$entry['held'] = $this->checkview_callbacks_on( $hook, self::WOO_PUSH_TRIGGER );
+			foreach ( $entry['held'] as $callback ) {
+				remove_action( $hook, $callback[0], $callback[1] );
+			}
+			if ( $entry['held'] ) {
+				Checkview_Admin_Logs::add(
+					'ip-logs',
+					'WooCommerce app: no phone alert for test order [' . (int) $order->get_id() . '] on ' . $hook . '.'
+				);
+			}
+		} elseif ( ! empty( $this->held_push_callbacks[ $hook ] ) ) {
+			foreach ( $this->held_push_callbacks[ $hook ] as $outer ) {
+				foreach ( $outer['held'] as $callback ) {
+					add_action( $hook, $callback[0], $callback[1], $callback[2] );
+					$entry['restored'][] = $callback;
 				}
 			}
 		}
-		foreach ( $this->held_push_callbacks as $held ) {
-			remove_action( $held[0], $held[1], $held[2] );
-		}
-		if ( $this->held_push_callbacks ) {
-			Checkview_Admin_Logs::add(
-				'ip-logs',
-				'WooCommerce app: no phone alert for test order [' . (int) $order->get_id() . '] on ' . $hook . '.'
-			);
-		}
+
+		$this->held_push_callbacks[ $hook ][] = $entry;
 	}
 
 	/**
-	 * Puts back the callbacks `checkview_hold_woo_push_alert()` took off.
+	 * Undoes what `checkview_hold_woo_push_alert()` did for this run of the
+	 * hook. Runs last on the hook (`PHP_INT_MAX`).
 	 *
 	 * @since 2.6.8
 	 *
 	 * @return void
 	 */
 	public function checkview_release_woo_push_alert() {
-		foreach ( $this->held_push_callbacks as $held ) {
-			add_action( $held[0], $held[1], $held[2], $held[3] );
+		$hook = current_filter();
+		if ( empty( $this->held_push_callbacks[ $hook ] ) ) {
+			return;
 		}
-		$this->held_push_callbacks = array();
+
+		$entry = array_pop( $this->held_push_callbacks[ $hook ] );
+		foreach ( $entry['held'] as $callback ) {
+			add_action( $hook, $callback[0], $callback[1], $callback[2] );
+		}
+		foreach ( $entry['restored'] as $callback ) {
+			remove_action( $hook, $callback[0], $callback[1] );
+		}
+	}
+
+	/**
+	 * Whether an order object is a CheckView test order, in any request: paid
+	 * with the CheckView gateway, or carrying one of CheckView's marks (a
+	 * sub-order made later by another plugin only has the test id). In the
+	 * test's own request the order counts before it is marked.
+	 *
+	 * Reads the object only, no query for a real order outside a test.
+	 *
+	 * @since 2.6.8
+	 *
+	 * @param mixed $order Order object.
+	 * @return bool
+	 */
+	private function checkview_is_marked_test_order( $order ) {
+		if ( ! $order instanceof WC_Order ) {
+			return false;
+		}
+
+		return 'checkview' === $order->get_payment_method( 'edit' )
+			|| 'checkview' === $order->get_meta( 'payment_made_by' )
+			|| checkview_is_valid_uuid( (string) $order->get_meta( CheckView::PARAM_TEST_ID ) )
+			|| ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID && $this->checkview_is_test_checkout_order( $order ) );
 	}
 
 	/**

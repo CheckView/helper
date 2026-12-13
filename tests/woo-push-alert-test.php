@@ -79,6 +79,9 @@ class WP_Hook {
 	}
 }
 function cv_t_callback_id( $cb ) {
+	if ( is_string( $cb ) ) {
+		return $cb;
+	}
 	return is_array( $cb ) ? spl_object_hash( $cb[0] ) . '::' . $cb[1] : spl_object_hash( $cb );
 }
 $GLOBALS['wp_filter']         = array();
@@ -173,6 +176,7 @@ class CheckView {
 	const PARAM_TEST_ID              = 'checkview_test_id';
 	const META_SUPPRESS_INTEGRATIONS = '_checkview_suppress_integrations';
 }
+require dirname( __DIR__ ) . '/includes/checkview-functions.php';
 require dirname( __DIR__ ) . '/includes/woocommercehelper/class-checkview-woo-automated-testing.php';
 
 $cv_t_failures = 0;
@@ -244,21 +248,35 @@ if ( getenv( 'CV_T_NO_PUSH' ) ) {
 	cv_t_place( $real );
 	cv_t_check( 'the next real order in the same request alerts the store', array( 'new:10', 'status:10', 'new:10', 'status:10' ) === $push->alerts );
 
-	// A real order saved while a test order's hook is running.
+	$sub = new WC_Order( 50, 'stripe', array( CheckView::PARAM_TEST_ID => TEST_UUID ) );
 	list( $push ) = cv_t_boot();
-	$nested       = false;
-	add_action(
-		'woocommerce_new_order',
-		function ( $order_id ) use ( &$nested, $real ) {
-			if ( 20 === $order_id && ! $nested ) {
-				$nested = true;
-				do_action( 'woocommerce_new_order', 10, $real );
-			}
-		},
-		20
-	);
-	do_action( 'woocommerce_new_order', 20, $test );
-	cv_t_check( 'a real order inside a test order\'s run still alerts the store, the test order does not', array( 'new:10' ) === $push->alerts );
+	cv_t_place( $sub );
+	cv_t_check( 'a sub-order that only carries the test id does not', array() === $push->alerts );
+	list( $push ) = cv_t_boot();
+	cv_t_place( new WC_Order( 60, 'stripe', array( CheckView::PARAM_TEST_ID => 'not-a-uuid' ) ) );
+	cv_t_check( 'a malformed test id is not a mark', array( 'new:60', 'status:60' ) === $push->alerts );
+
+	// An order saved while another order's hook is running: before WooCommerce's
+	// priority (5), where the outer alert is still to come, and after it (20).
+	foreach ( array( 5, 20 ) as $at ) {
+		foreach ( array( array( $test, $real ), array( $real, $test ), array( $test, $sub ) ) as $pair ) {
+			list( $outer, $inner ) = $pair;
+			list( $push )          = cv_t_boot();
+			$registered            = cv_t_trigger_state( $push );
+			add_action(
+				'woocommerce_new_order',
+				function ( $order_id ) use ( $outer, $inner ) {
+					if ( $outer->get_id() === $order_id ) {
+						do_action( 'woocommerce_new_order', $inner->get_id(), $inner );
+					}
+				},
+				$at
+			);
+			do_action( 'woocommerce_new_order', $outer->get_id(), $outer );
+			$expected = in_array( $real, $pair, true ) ? array( 'new:10' ) : array();
+			cv_t_check( "order {$inner->get_id()} inside order {$outer->get_id()}'s run at priority $at: one alert per real order, none per test order, callbacks back", $expected === $push->alerts && $registered === cv_t_trigger_state( $push ) );
+		}
+	}
 
 	// A callback that throws: the release never runs for that order.
 	list( $push ) = cv_t_boot();
