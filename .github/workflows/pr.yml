@@ -41,6 +41,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: CV_T_NO_KIT=1 php tests/order-sync-guard-test.php
         if: ${{ !cancelled() }}
+      - run: php tests/woo-push-alert-test.php
+        if: ${{ !cancelled() }}
+      - run: CV_T_NO_PUSH=1 php tests/woo-push-alert-test.php
+        if: ${{ !cancelled() }}
       - run: php tests/ad-event-mute-test.php
         if: ${{ !cancelled() }}
       - run: CV_T_OLD_VERSIONS=1 php tests/ad-event-mute-test.php
