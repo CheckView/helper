@@ -208,9 +208,8 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Changelog ==
 
 = 2.6.9 =
-* Contact Form 7: Google reCAPTCHA no longer loads on the pages a test opens. CheckView already removed it but Contact Form 7 usually added it again afterwards. An error from Google could then stop the test from submitting the form.
-* Contact Form 7: The Cloudflare Turnstile built into Contact Form 7 6.2 or later no longer loads on the pages a test opens.
-* Both still load for your visitors. Test pages served from a full-page cache are not covered.
+* Contact Form 7: Its Google reCAPTCHA no longer loads on the pages a test opens. CheckView tried to remove it but usually did so before Contact Form 7 had added it. Until now an error from Google could stop the test from submitting the form.
+* Contact Form 7: The Cloudflare Turnstile built into Contact Form 7 6.2 or later no longer loads on the pages a test opens. Your visitors still get both. Test pages served from a full-page cache are not covered.
 
 = 2.6.8 =
 * WooCommerce: A test order no longer sends a "new order" alert to phones that use the WooCommerce mobile app (WooCommerce 10.7 or later). This applies whatever the test's Disable Actions setting. Until now tapping the alert opened an order CheckView had already deleted. Alerts sent by WordPress.com through Jetpack rather than by WooCommerce itself are not covered.
@@ -760,7 +759,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Upgrade Notice ==
 
 = 2.6.9 =
-Contact Form 7: reCAPTCHA and the built-in Cloudflare Turnstile no longer load during CheckView tests. An error from Google could stop a test from submitting the form. Your visitors still get both.
+Contact Form 7: its reCAPTCHA and built-in Cloudflare Turnstile no longer load during CheckView tests. Until now an error from Google could stop a test from submitting the form. Your visitors still get both.
 
 = 2.6.8 =
 WooCommerce 10.7 or later: CheckView test orders no longer send a "new order" alert to the WooCommerce mobile app.
