@@ -208,7 +208,8 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Changelog ==
 
 = 2.6.10 =
-* Tracking: When a test runs with Disable Actions on, the Stape Conversion Tracking plugin no longer sends the test order to your server container through its order webhooks. It also no longer adds the test's customer to Google Ads customer match. Before, a test order could be reported as a real sale. A status change made outside the test, such as by a payment gateway later, is not covered. Neither is Stape's one-time customer match backfill of older orders.
+* Tracking: When a test runs with Disable Actions on, the Stape Conversion Tracking plugin no longer sends the test order to your server container through its order webhooks. It also no longer adds the test's customer to Google Ads Customer Match. Until now a test order could be reported as a real sale this way. Purchase events that Stape sends from the browser are blocked separately by CheckView's test browser.
+* Tracking: A status change made outside the test is not covered, such as one made later by a payment gateway. Stape's one-time upload of past customers to Customer Match is not covered either.
 
 = 2.6.9 =
 * Contact Form 7: Its Google reCAPTCHA no longer loads on the pages a test opens. CheckView tried to remove it but usually did so before Contact Form 7 had added it. Until now an error from Google could stop the test from submitting the form.
@@ -763,7 +764,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Upgrade Notice ==
 
 = 2.6.10 =
-Stape users: with Disable Actions on, a test order is no longer sent to your Stape server container by its order webhooks or to Google Ads customer match.
+Stape users: with Disable Actions on, a test order no longer reaches your server container through Stape's order webhooks. Its customer is no longer added to Google Ads Customer Match.
 
 = 2.6.9 =
 Contact Form 7: its reCAPTCHA and built-in Cloudflare Turnstile no longer load during CheckView tests. Until now an error from Google could stop a test from submitting the form. Your visitors still get both.
