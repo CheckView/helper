@@ -652,6 +652,24 @@ class CheckView {
 	}
 
 	/**
+	 * Whether Contact Form 7's built-in Cloudflare Turnstile (CF7 6.2+) is
+	 * configured on this site.
+	 *
+	 * @since 2.6.9
+	 *
+	 * @return bool
+	 */
+	public static function is_cf7_turnstile_active(): bool {
+		if ( ! class_exists( 'WPCF7_Turnstile' ) ) {
+			return false;
+		}
+
+		$service = WPCF7_Turnstile::get_instance();
+
+		return is_object( $service ) && method_exists( $service, 'is_active' ) && (bool) $service->is_active();
+	}
+
+	/**
 	 * Sets up public classes and hooks.
 	 *
 	 * Initializes various public classes and hooks up methods from those classes.
@@ -667,12 +685,34 @@ class CheckView {
 			wp_dequeue_style( 'wpcf7-recaptcha' );
 			wp_dequeue_script( 'turnstile' );
 
+			// Contact Form 7 6.2+ has its own Turnstile, enqueued as
+			// 'cloudflare-turnstile' at priority 10. Left loaded, it can fail
+			// the runner ("Verification failed") and keeps re-challenging
+			// through the test. CF7's server-side check is already skipped for
+			// test requests (wpcf7_skip_spam_check). The handle name is
+			// generic, so it is dequeued only while CF7's Turnstile is active.
+			$cf7_turnstile = self::is_cf7_turnstile_active();
+			if ( $cf7_turnstile ) {
+				wp_dequeue_script( 'cloudflare-turnstile' );
+			}
+
 			// Also dequeue turnstile in footer — Fluent Forms enqueues it
 			// during template rendering, which runs after wp_enqueue_scripts.
+			// CF7's reCAPTCHA is enqueued on wp_enqueue_scripts at priority
+			// 20, the same priority as this method. Both plugins hook in on
+			// plugins_loaded at 10, and checkview/ usually loads before
+			// contact-form-7/ (not when CF7 is network-activated), so this
+			// method can run first and the dequeue above then misses it. It is
+			// a footer script, so the footer pass catches it either way (and
+			// its google-recaptcha dependency with it).
 			add_action(
 				'wp_print_footer_scripts',
-				function () {
+				function () use ( $cf7_turnstile ) {
 					wp_dequeue_script( 'turnstile' );
+					wp_dequeue_script( 'wpcf7-recaptcha' );
+					if ( $cf7_turnstile ) {
+						wp_dequeue_script( 'cloudflare-turnstile' );
+					}
 				},
 				1
 			);
