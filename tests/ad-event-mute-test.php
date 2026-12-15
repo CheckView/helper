@@ -2,9 +2,8 @@
 /**
  * Tests that the requests of a CheckView test running with Disable Actions
  * on switch off the server-side ad events of Facebook for WooCommerce,
- * PixelYourSite, Pinterest for WooCommerce and Meta Pixel for WordPress, and
- * that every other request
- * leaves those plugins as they are.
+ * PixelYourSite, Pinterest for WooCommerce, Meta Pixel for WordPress and
+ * Stape, and that every other request leaves those plugins as they are.
  *
  * Self-contained: WordPress is stubbed below, so this runs with plain PHP
  * (8.0+) from the plugin root:
@@ -35,6 +34,11 @@
  *     pinterest-for-woocommerce, src/Tracking.php, track_event().
  *   - woocommerce_pinterest_disable_tracking: class-pinterest-for-woocommerce.php,
  *     init_tracking().
+ *   - option_gtm_server_side_webhooks_container_url: gtm-server-side,
+ *     includes/class-gtm-server-side-helpers.php, send_webhook_request().
+ *   - gtm_server_side_handler_data_manager_ingest_endpoint: its
+ *     includes/class-gtm-server-side-handler-data-manager-ingest.php,
+ *     get_formatted_endpoint_url().
  *
  * Not covered here: that the class is only built for a signed CheckView
  * request (wiring in class-checkview.php).
@@ -115,13 +119,20 @@ function remove_all_actions( $hook ) {
 	unset( $GLOBALS['cv_t_hooks'][ $hook ] );
 	return true;
 }
+$GLOBALS['cv_t_cron'] = false;
+function wp_doing_cron() {
+	return $GLOBALS['cv_t_cron'];
+}
 function current_filter() {
 	return end( $GLOBALS['cv_t_current'] );
 }
 
 $GLOBALS['cv_t_options'] = array();
 function get_option( $name, $default = false ) {
-	return $GLOBALS['cv_t_options'][ $name ] ?? $default;
+	if ( ! isset( $GLOBALS['cv_t_options'][ $name ] ) ) {
+		return $default;
+	}
+	return apply_filters( 'option_' . $name, $GLOBALS['cv_t_options'][ $name ] );
 }
 $GLOBALS['cv_t_transients']       = array();
 $GLOBALS['cv_t_transient_writes'] = 0;
@@ -528,6 +539,44 @@ if ( ! $cv_t_meta ) {
 	do_action( 'send_server_events', $events, 2 );
 	cv_t_check( 'any other request: the hand-over runs as usual', array( 'send_server_events' ) === $launched );
 }
+
+/* ---- Stape -------------------------------------------------------------- */
+
+echo "\nStape\n";
+
+$webhook_option = 'gtm_server_side_webhooks_container_url';
+$webhook_url    = 'https://sgtm.example.test/webhook';
+$ingest_filter  = 'gtm_server_side_handler_data_manager_ingest_endpoint';
+$ingest_url     = 'https://abcd.eu.stape.io/stape-api/key/v2/data-manager/ingest';
+
+// Nothing set up in Stape: nothing to hold.
+cv_t_request( TEST_UUID );
+cv_t_check( 'no addresses set up: both stay as they are', false === get_option( $webhook_option ) && '' === apply_filters( $ingest_filter, '' ) );
+do_action( 'shutdown' );
+cv_t_check( 'and nothing is logged', array() === Checkview_Admin_Logs::$lines );
+
+$GLOBALS['cv_t_options'][ $webhook_option ] = $webhook_url;
+
+cv_t_request( TEST_UUID );
+cv_t_check( 'held test request: the order webhooks have no address', '' === get_option( $webhook_option ) );
+do_action( 'shutdown' );
+cv_t_check( 'it is logged', cv_t_logged( 'Stape for test [' . TEST_UUID . ']' ) );
+
+cv_t_request( TEST_UUID );
+cv_t_check( 'held test request: customer match has no address', '' === apply_filters( $ingest_filter, $ingest_url ) );
+do_action( 'shutdown' );
+cv_t_check( 'it is logged too', cv_t_logged( 'Stape for test [' . TEST_UUID . ']' ) );
+
+cv_t_request( TEST_UUID );
+$GLOBALS['cv_t_cron'] = true;
+cv_t_check( 'scheduled jobs run inside a held test request: both addresses stay', $webhook_url === get_option( $webhook_option ) && $ingest_url === apply_filters( $ingest_filter, $ingest_url ) );
+$GLOBALS['cv_t_cron'] = false;
+
+cv_t_request( OTHER_UUID );
+cv_t_check( 'a test with Disable Actions off: both addresses stay', $webhook_url === get_option( $webhook_option ) && $ingest_url === apply_filters( $ingest_filter, $ingest_url ) );
+do_action( 'shutdown' );
+cv_t_check( 'nothing is logged for it', array() === Checkview_Admin_Logs::$lines );
+unset( $GLOBALS['cv_t_options'][ $webhook_option ] );
 
 /* ---- Test id from the constant (last: a constant cannot be removed) ------ */
 
