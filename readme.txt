@@ -208,8 +208,8 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Changelog ==
 
 = 2.6.8 =
-* WooCommerce: A test order no longer sends a "new order" alert to phones that use the WooCommerce mobile app (WooCommerce 10.7 or later). Until now the alert opened an order CheckView had already deleted. Alerts that WordPress.com sends through Jetpack's order sync are not covered.
-* Admin: The footer credit on CheckView's settings page now links to CheckView and is hidden in white-label mode.
+* WooCommerce: A test order no longer sends a "new order" alert to phones that use the WooCommerce mobile app (WooCommerce 10.7 or later). This applies whatever the test's Disable Actions setting. Until now tapping the alert opened an order CheckView had already deleted. Alerts sent by WordPress.com through Jetpack rather than by WooCommerce itself are not covered.
+* Admin: The footer credit on CheckView's settings page now links to CheckView and is hidden when CheckView hidden mode is on.
 
 = 2.6.7 =
 * WooCommerce: When a test runs with Disable Actions on, its order is no longer recorded with Avalara by WooCommerce AvaTax, or pushed or queued for QuickBooks by MyWorks Sync for QuickBooks Online when the order is placed or paid. A scheduled MyWorks sync that runs while the test order still exists is not covered.
@@ -755,7 +755,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Upgrade Notice ==
 
 = 2.6.8 =
-WooCommerce stores: CheckView test orders no longer send a "new order" alert to the WooCommerce mobile app.
+WooCommerce 10.7 or later: CheckView test orders no longer send a "new order" alert to the WooCommerce mobile app.
 
 = 2.6.7 =
 ShipStation skips test orders. With Disable Actions on, test orders also stay out of AvaTax, QuickBooks and Kit. Your server no longer reports them to ad platforms via Facebook, Meta Pixel, PixelYourSite or Pinterest. Updating from 2.6.5 or earlier with Stripe? Check Stripe is not in test mode.
