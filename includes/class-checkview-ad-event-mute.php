@@ -519,7 +519,10 @@ class Checkview_Ad_Event_Mute {
 	 *               value otherwise.
 	 */
 	public function hold_stape( $url ) {
-		if ( empty( $url ) || ! $this->is_muted() ) {
+		// ALTERNATE_WP_CRON runs scheduled jobs inside the visitor's request.
+		// Stape's backfill sends real customers there and marks them as sent
+		// whatever the answer.
+		if ( empty( $url ) || wp_doing_cron() || ! $this->is_muted() ) {
 			return $url;
 		}
 

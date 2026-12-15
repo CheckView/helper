@@ -119,6 +119,10 @@ function remove_all_actions( $hook ) {
 	unset( $GLOBALS['cv_t_hooks'][ $hook ] );
 	return true;
 }
+$GLOBALS['cv_t_cron'] = false;
+function wp_doing_cron() {
+	return $GLOBALS['cv_t_cron'];
+}
 function current_filter() {
 	return end( $GLOBALS['cv_t_current'] );
 }
@@ -562,6 +566,11 @@ cv_t_request( TEST_UUID );
 cv_t_check( 'held test request: customer match has no address', '' === apply_filters( $ingest_filter, $ingest_url ) );
 do_action( 'shutdown' );
 cv_t_check( 'it is logged too', cv_t_logged( 'Stape for test [' . TEST_UUID . ']' ) );
+
+cv_t_request( TEST_UUID );
+$GLOBALS['cv_t_cron'] = true;
+cv_t_check( 'scheduled jobs run inside a held test request: both addresses stay', $webhook_url === get_option( $webhook_option ) && $ingest_url === apply_filters( $ingest_filter, $ingest_url ) );
+$GLOBALS['cv_t_cron'] = false;
 
 cv_t_request( OTHER_UUID );
 cv_t_check( 'a test with Disable Actions off: both addresses stay', $webhook_url === get_option( $webhook_option ) && $ingest_url === apply_filters( $ingest_filter, $ingest_url ) );
