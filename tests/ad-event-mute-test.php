@@ -2,9 +2,8 @@
 /**
  * Tests that the requests of a CheckView test running with Disable Actions
  * on switch off the server-side ad events of Facebook for WooCommerce,
- * PixelYourSite, Pinterest for WooCommerce and Meta Pixel for WordPress, and
- * that every other request
- * leaves those plugins as they are.
+ * PixelYourSite, Pinterest for WooCommerce, Meta Pixel for WordPress and
+ * Stape, and that every other request leaves those plugins as they are.
  *
  * Self-contained: WordPress is stubbed below, so this runs with plain PHP
  * (8.0+) from the plugin root:
@@ -35,6 +34,10 @@
  *     pinterest-for-woocommerce, src/Tracking.php, track_event().
  *   - woocommerce_pinterest_disable_tracking: class-pinterest-for-woocommerce.php,
  *     init_tracking().
+ *   - option_gtm_server_side_webhooks_container_url: gtm-server-side,
+ *     includes/class-gtm-server-side-helpers.php, send_webhook_request().
+ *   - woocommerce_new_order: its
+ *     includes/class-gtm-server-side-api-data-manager-ingest.php, init().
  *
  * Not covered here: that the class is only built for a signed CheckView
  * request (wiring in class-checkview.php).
@@ -115,13 +118,25 @@ function remove_all_actions( $hook ) {
 	unset( $GLOBALS['cv_t_hooks'][ $hook ] );
 	return true;
 }
+function remove_action( $hook, $cb, $priority = 10 ) {
+	foreach ( $GLOBALS['cv_t_hooks'][ $hook ][ $priority ] ?? array() as $i => $entry ) {
+		if ( $entry[0] === $cb ) {
+			unset( $GLOBALS['cv_t_hooks'][ $hook ][ $priority ][ $i ] );
+			return true;
+		}
+	}
+	return false;
+}
 function current_filter() {
 	return end( $GLOBALS['cv_t_current'] );
 }
 
 $GLOBALS['cv_t_options'] = array();
 function get_option( $name, $default = false ) {
-	return $GLOBALS['cv_t_options'][ $name ] ?? $default;
+	if ( ! isset( $GLOBALS['cv_t_options'][ $name ] ) ) {
+		return $default;
+	}
+	return apply_filters( 'option_' . $name, $GLOBALS['cv_t_options'][ $name ] );
 }
 $GLOBALS['cv_t_transients']       = array();
 $GLOBALS['cv_t_transient_writes'] = 0;
@@ -528,6 +543,77 @@ if ( ! $cv_t_meta ) {
 	do_action( 'send_server_events', $events, 2 );
 	cv_t_check( 'any other request: the hand-over runs as usual', array( 'send_server_events' ) === $launched );
 }
+
+/* ---- Stape -------------------------------------------------------------- */
+
+echo "\nStape\n";
+
+// Its send_webhook_request(): reads the address, sends only when there is one.
+$url_option = 'gtm_server_side_webhooks_container_url';
+$sent       = array();
+$webhook    = function () use ( &$sent, $url_option ) {
+	if ( ! empty( get_option( $url_option ) ) ) {
+		$sent[] = 'webhook';
+	}
+};
+
+// A store without Stape: the new order is left alone.
+cv_t_request( TEST_UUID );
+$others = 0;
+add_action( 'woocommerce_new_order', function () use ( &$others ) { ++$others; }, 10, 0 );
+do_action( 'woocommerce_new_order', 1 );
+do_action( 'shutdown' );
+cv_t_check( 'no Stape: other new order listeners run and nothing is logged', 1 === $others && array() === Checkview_Admin_Logs::$lines );
+
+// Declared inside an `if` so the check above runs without the class.
+if ( ! class_exists( 'GTM_Server_Side_API_Data_Manager_Ingest', false ) ) {
+	/** Stape's customer match listener. Keeps the key it read first, as the plugin does. */
+	class GTM_Server_Side_API_Data_Manager_Ingest {
+		public static $sent = 0;
+		public static $key  = '';
+		private static $instance;
+		public static function instance() {
+			self::$instance = self::$instance ?? new self();
+			return self::$instance;
+		}
+		public function woocommerce_new_order() {
+			if ( '' !== self::$key ) {
+				++self::$sent;
+			}
+		}
+	}
+}
+/** The store's new order, with Stape's two listeners on it. */
+$new_order = function ( $test_id ) use ( $webhook, &$sent ) {
+	$sent = array();
+	GTM_Server_Side_API_Data_Manager_Ingest::$sent = 0;
+	cv_t_request( $test_id );
+	add_action( 'woocommerce_new_order', $webhook, 10, 0 );
+	add_action( 'woocommerce_new_order', array( GTM_Server_Side_API_Data_Manager_Ingest::instance(), 'woocommerce_new_order' ), 10, 2 );
+	do_action( 'woocommerce_new_order', 1, 'order' );
+	do_action( 'shutdown' );
+};
+
+// Stape active, neither feature set up: nothing to hold, nothing to log.
+$new_order( TEST_UUID );
+cv_t_check( 'Stape not set up to send: nothing is logged as held', array() === $sent && array() === Checkview_Admin_Logs::$lines );
+
+$GLOBALS['cv_t_options'][ $url_option ] = 'https://sgtm.example.test/webhook';
+$new_order( TEST_UUID );
+cv_t_check( 'held test request: no order webhook', array() === $sent );
+cv_t_check( 'it is logged', cv_t_logged( 'Stape for test [' . TEST_UUID . ']' ) );
+$new_order( OTHER_UUID );
+cv_t_check( 'any other request: the webhook is sent', array( 'webhook' ) === $sent && array() === Checkview_Admin_Logs::$lines );
+
+unset( $GLOBALS['cv_t_options'][ $url_option ] );
+$GLOBALS['cv_t_options']['gtm_server_side_field_cust_match_container_api_key'] = 'key';
+GTM_Server_Side_API_Data_Manager_Ingest::$key = 'key';
+$new_order( TEST_UUID );
+cv_t_check( 'held test request: the customer is not sent to customer match, with the key already read', 0 === GTM_Server_Side_API_Data_Manager_Ingest::$sent );
+cv_t_check( 'it is logged too', cv_t_logged( 'Stape for test [' . TEST_UUID . ']' ) );
+$new_order( OTHER_UUID );
+cv_t_check( 'any other request: the customer is sent', 1 === GTM_Server_Side_API_Data_Manager_Ingest::$sent );
+unset( $GLOBALS['cv_t_options']['gtm_server_side_field_cust_match_container_api_key'] );
 
 /* ---- Test id from the constant (last: a constant cannot be removed) ------ */
 

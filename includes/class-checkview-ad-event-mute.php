@@ -24,8 +24,8 @@ if ( ! defined( 'WPINC' ) ) {
  * for the requests of a test that runs with Disable Actions on.
  *
  * Checked against Facebook for WooCommerce 3.7.9, PixelYourSite 11.4.8 (and
- * 11.4.0 for the older hand-over path), Pinterest for WooCommerce 1.6.4 and
- * Meta Pixel for WordPress 5.2.2.
+ * 11.4.0 for the older hand-over path), Pinterest for WooCommerce 1.6.4,
+ * Meta Pixel for WordPress 5.2.2 and Stape (gtm-server-side) 2.3.12.
  *
  * What is covered depends on the plugin's version:
  *   - Facebook for WooCommerce 3.3.0 and later: every Conversions API send.
@@ -42,6 +42,9 @@ if ( ! defined( 'WPINC' ) ) {
  *   - Meta Pixel for WordPress: every Conversions API send from the test's
  *     requests, and the events it would hand to a background request of its
  *     own (which carries no CheckView signature) are not handed over.
+ *   - Stape: its order webhooks, and the new customer it sends to Google Ads
+ *     customer match. Events its Tag Manager container sends from the
+ *     browser are the test runner's job and are not touched here.
  *
  * Only the requests of the test itself are covered. An event a plugin sends
  * later from a scheduled job is not. Nothing is held when the test id of a
@@ -171,6 +174,14 @@ class Checkview_Ad_Event_Mute {
 		// test request and would send them. Stop the hand-over in the test
 		// request, as for PixelYourSite above.
 		add_action( 'send_server_events', array( $this, 'drop_meta_pixel_hand_over' ), PHP_INT_MIN, 0 );
+
+		// Stape: every order webhook reads this address right before it sends
+		// and sends nothing without one.
+		add_filter( 'option_gtm_server_side_webhooks_container_url', array( $this, 'hold_stape_webhooks' ), PHP_INT_MAX );
+		// Its Google Ads customer match has no such switch: the plugin can
+		// read and keep the API key before this class exists. Take its
+		// listener off the new order before it runs.
+		add_action( 'woocommerce_new_order', array( $this, 'drop_stape_customer_match' ), PHP_INT_MIN, 0 );
 
 		add_action( 'shutdown', array( $this, 'log_held' ), PHP_INT_MAX );
 
@@ -497,6 +508,50 @@ class Checkview_Ad_Event_Mute {
 
 		remove_all_actions( current_filter() );
 		$this->held['Meta Pixel for WordPress'] = true;
+	}
+
+	/**
+	 * Stape: no address for its order webhooks in a held test request.
+	 *
+	 * @since 2.6.10
+	 *
+	 * @param mixed $url The stored webhook address.
+	 * @return mixed An empty string for a held test request, the incoming
+	 *               value otherwise.
+	 */
+	public function hold_stape_webhooks( $url ) {
+		if ( empty( $url ) || ! $this->is_muted() ) {
+			return $url;
+		}
+
+		$this->held['Stape'] = true;
+
+		return '';
+	}
+
+	/**
+	 * Stape: in a held test request, keep the test's customer out of Google
+	 * Ads customer match. Runs first on the new order and takes the plugin's
+	 * own listener (priority 10) off it.
+	 *
+	 * @since 2.6.10
+	 *
+	 * @return void
+	 */
+	public function drop_stape_customer_match() {
+		// Already loaded when the plugin is active; never load it from here.
+		if ( ! class_exists( 'GTM_Server_Side_API_Data_Manager_Ingest', false )
+			|| ! is_callable( array( 'GTM_Server_Side_API_Data_Manager_Ingest', 'instance' ) )
+			|| ! $this->is_muted() ) {
+			return;
+		}
+
+		$listener = array( GTM_Server_Side_API_Data_Manager_Ingest::instance(), 'woocommerce_new_order' );
+		// Without a key the plugin sends nothing, so nothing is held.
+		if ( remove_action( 'woocommerce_new_order', $listener, 10 )
+			&& get_option( 'gtm_server_side_field_cust_match_container_api_key' ) ) {
+			$this->held['Stape'] = true;
+		}
 	}
 
 	/**
