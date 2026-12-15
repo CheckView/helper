@@ -47,6 +47,14 @@ class Checkview_Woo_Automated_Testing {
 	const TEST_PRODUCT_SLUG = 'checkview-testing-product';
 
 	/**
+	 * WooCommerce's own class that alerts the store's phones (the WooCommerce
+	 * mobile app) about a new order. Since WooCommerce 10.7.
+	 *
+	 * @since 2.6.8
+	 */
+	const WOO_PUSH_TRIGGER = 'Automattic\\WooCommerce\\Internal\\PushNotifications\\Triggers\\NewOrderNotificationTrigger';
+
+	/**
 	 * Plugin name.
 	 *
 	 * @since 1.0.0
@@ -348,6 +356,18 @@ class Checkview_Woo_Automated_Testing {
 				'init',
 				$this,
 				'checkview_guard_myworks_order_hooks',
+				99,
+				0
+			);
+
+			// WooCommerce's phone alert for a new order (WooCommerce mobile app)
+			// has no per-order switch either, so its callbacks are wrapped to
+			// skip a test order. `init @ 99`: WooCommerce registers them on
+			// `init @ 10`.
+			$this->loader->add_action(
+				'init',
+				$this,
+				'checkview_guard_woo_push_alerts',
 				99,
 				0
 			);
@@ -2263,7 +2283,7 @@ class Checkview_Woo_Automated_Testing {
 				&& 0 !== strpos( $hook, 'woocommerce_order_status_' ) ) {
 				continue;
 			}
-			if ( ! $this->checkview_myworks_callbacks_on( $hook ) ) {
+			if ( ! $this->checkview_callbacks_on( $hook, 'MyWorks_WC_QBO_Sync_Admin' ) ) {
 				continue;
 			}
 			add_action( $hook, array( $this, 'checkview_myworks_hold_for_test_order' ), PHP_INT_MIN, 1 );
@@ -2283,15 +2303,17 @@ class Checkview_Woo_Automated_Testing {
 	}
 
 	/**
-	 * Lists the callbacks MyWorks Sync's admin object has on a hook.
+	 * Lists the callbacks objects of a class have on a hook.
 	 *
 	 * @since 2.6.7
+	 * @since 2.6.8 Takes the class; was MyWorks Sync only.
 	 *
-	 * @param string $hook Hook name.
+	 * @param string $hook       Hook name.
+	 * @param string $class_name Class of the callbacks' object.
 	 * @return array<int, array{0: callable, 1: int, 2: int}> Each entry is
 	 *         array( callback, priority, accepted args ).
 	 */
-	private function checkview_myworks_callbacks_on( $hook ) {
+	private function checkview_callbacks_on( $hook, $class_name ) {
 		global $wp_filter;
 		$found = array();
 
@@ -2301,7 +2323,7 @@ class Checkview_Woo_Automated_Testing {
 		foreach ( $wp_filter[ $hook ]->callbacks as $priority => $callbacks ) {
 			foreach ( $callbacks as $cb ) {
 				$fn = isset( $cb['function'] ) ? $cb['function'] : null;
-				if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof MyWorks_WC_QBO_Sync_Admin ) {
+				if ( is_array( $fn ) && isset( $fn[0] ) && $fn[0] instanceof $class_name ) {
 					$found[] = array( $fn, $priority, isset( $cb['accepted_args'] ) ? (int) $cb['accepted_args'] : 1 );
 				}
 			}
@@ -2336,7 +2358,7 @@ class Checkview_Woo_Automated_Testing {
 
 		if ( ! empty( $order ) && function_exists( 'checkview_is_suppressible_test_order' )
 			&& checkview_is_suppressible_test_order( $order ) ) {
-			$entry['held'] = $this->checkview_myworks_callbacks_on( $hook );
+			$entry['held'] = $this->checkview_callbacks_on( $hook, 'MyWorks_WC_QBO_Sync_Admin' );
 			foreach ( $entry['held'] as $callback ) {
 				remove_action( $hook, $callback[0], $callback[1] );
 			}
@@ -2381,6 +2403,105 @@ class Checkview_Woo_Automated_Testing {
 		foreach ( $entry['restored'] as $callback ) {
 			remove_action( $hook, $callback[0], $callback[1] );
 		}
+	}
+
+	/**
+	 * Keeps WooCommerce from sending a "new order" alert to the store's phones
+	 * for a CheckView test order.
+	 *
+	 * WooCommerce sends these itself to every phone with the WooCommerce
+	 * mobile app (`NewOrderNotificationTrigger`, checked in 11.3.2) when an
+	 * order is created with, or moves to, a status that counts as a placed
+	 * order (processing, completed, on-hold and a few more). CheckView
+	 * deletes the order soon after, so the alert leads to an order that is
+	 * not there. There is no per-order switch.
+	 *
+	 * Each of the trigger's callbacks is replaced, once per request, by one at
+	 * the same place that calls it unless the order is a test order. Nothing is
+	 * added or removed while a hook runs, so an order saved inside another
+	 * order's run, or a callback that throws, cannot cost a real order its
+	 * alert.
+	 *
+	 * Marker, not predicate, like the ShipStation guard: a test order never
+	 * alerts the merchant, whatever the test's Disable Actions setting, just
+	 * as its "new order" email goes to CheckView instead of the store. The
+	 * incident kill switch turns the guard off.
+	 *
+	 * Not covered: alerts WordPress.com sends on its own from Jetpack's order
+	 * sync (WooCommerce before 10.7, or with this feature switched off).
+	 *
+	 * @since 2.6.8
+	 *
+	 * @return void
+	 */
+	public function checkview_guard_woo_push_alerts() {
+		if ( ! class_exists( self::WOO_PUSH_TRIGGER, false ) ) {
+			return;
+		}
+
+		foreach ( array( 'woocommerce_new_order', 'woocommerce_order_status_changed' ) as $hook ) {
+			foreach ( $this->checkview_callbacks_on( $hook, self::WOO_PUSH_TRIGGER ) as $callback ) {
+				$alert = $callback[0];
+				remove_action( $hook, $alert, $callback[1] );
+				add_action(
+					$hook,
+					function ( ...$args ) use ( $alert ) {
+						if ( ! $this->checkview_skip_woo_push_alert( end( $args ) ) ) {
+							call_user_func_array( $alert, $args );
+						}
+					},
+					$callback[1],
+					$callback[2]
+				);
+			}
+		}
+	}
+
+	/**
+	 * Whether WooCommerce's phone alert should be skipped for an order.
+	 *
+	 * @since 2.6.8
+	 *
+	 * @param mixed $order Order object: the last argument of both order hooks,
+	 *                     `( id, order )` and `( id, from, to, order )`.
+	 * @return bool
+	 */
+	private function checkview_skip_woo_push_alert( $order ) {
+		if ( ! $this->checkview_is_marked_test_order( $order ) || get_option( 'cv_suppression_kill_switch' ) === 'true' ) {
+			return false;
+		}
+
+		Checkview_Admin_Logs::add(
+			'ip-logs',
+			'WooCommerce app: no phone alert for test order [' . (int) $order->get_id() . '] on ' . current_filter() . '.'
+		);
+		return true;
+	}
+
+	/**
+	 * Whether an order object is a CheckView test order, in any request: paid
+	 * with the CheckView gateway, or carrying one of CheckView's marks. In
+	 * the test's own request the order counts before it is marked.
+	 *
+	 * Reads the object only, no query for a real order outside a test.
+	 *
+	 * @since 2.6.8
+	 *
+	 * @param mixed $order Order object.
+	 * @return bool
+	 */
+	private function checkview_is_marked_test_order( $order ) {
+		if ( ! $order instanceof WC_Order ) {
+			return false;
+		}
+
+		// The validator logs an empty id, and a real order never has one.
+		$test_id = (string) $order->get_meta( CheckView::PARAM_TEST_ID );
+
+		return 'checkview' === $order->get_payment_method( 'edit' )
+			|| 'checkview' === $order->get_meta( 'payment_made_by' )
+			|| ( '' !== $test_id && checkview_is_valid_uuid( $test_id ) )
+			|| ( defined( 'CHECKVIEW_TEST_ID' ) && CHECKVIEW_TEST_ID && $this->checkview_is_test_checkout_order( $order ) );
 	}
 
 	/**
