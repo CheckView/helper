@@ -527,25 +527,33 @@ function cv_t_dequeue_run( $bot ) {
 	return array( $main, $GLOBALS['cv_t_dequeued'] );
 }
 
-// Without CF7's Turnstile class (older CF7, or no CF7).
+// Without CF7's Turnstile class (older CF7, or no CF7). The stub below is
+// declared inside an `if`, so PHP binds it only when that line runs, not at
+// compile time.
+check( 'dequeue, no CF7 Turnstile: precondition, the class is not defined yet', ! class_exists( 'WPCF7_Turnstile', false ) );
 list( $cv_t_main, $cv_t_footer ) = cv_t_dequeue_run( true );
 check( 'dequeue, no CF7 Turnstile: Fluent Turnstile dequeued', in_array( 'turnstile', $cv_t_main, true ) && in_array( 'turnstile', $cv_t_footer, true ) );
 check( 'dequeue, no CF7 Turnstile: CF7 reCAPTCHA dequeued', in_array( 'wpcf7-recaptcha', $cv_t_main, true ) );
+// CF7 enqueues it at the same priority after this runs, so the footer pass must catch it.
+check( 'dequeue: CF7 reCAPTCHA dequeued again in the footer', in_array( 'wpcf7-recaptcha', $cv_t_footer, true ) );
 check( 'dequeue, no CF7 Turnstile: cloudflare-turnstile left alone', ! in_array( 'cloudflare-turnstile', array_merge( $cv_t_main, $cv_t_footer ), true ) );
 check( 'dequeue, no CF7 Turnstile: helper reports it inactive', false === CheckView::is_cf7_turnstile_active() );
 
-/** Stand-in for CF7 6.2's service class; `$active` mirrors sitekey + secret set. */
-class WPCF7_Turnstile {
-	public static $active = false;
-	private static $instance;
-	public static function get_instance() {
-		self::$instance = self::$instance ?? new self();
-		return self::$instance;
-	}
-	public function is_active() {
-		return self::$active;
+if ( ! class_exists( 'WPCF7_Turnstile', false ) ) {
+	/** Stand-in for CF7 6.2's service class; `$active` mirrors sitekey + secret set. */
+	class WPCF7_Turnstile {
+		public static $active = false;
+		private static $instance;
+		public static function get_instance() {
+			self::$instance = self::$instance ?? new self();
+			return self::$instance;
+		}
+		public function is_active() {
+			return self::$active;
+		}
 	}
 }
+check( 'dequeue: the CF7 Turnstile stub is now defined', class_exists( 'WPCF7_Turnstile', false ) );
 
 // CF7 6.2 present but Turnstile not configured: the handle may be another plugin's.
 WPCF7_Turnstile::$active = false;
