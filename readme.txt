@@ -7,7 +7,7 @@ Tested up to: 7.2
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.6.9
+Stable tag: 2.6.10
 
 [CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
 
@@ -206,6 +206,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 3. CheckView general settings.
 
 == Changelog ==
+
+= 2.6.10 =
+* Tracking: When a test runs with Disable Actions on, the Stape Conversion Tracking plugin no longer sends the test order to your server container through its order webhooks. It also no longer adds the test's customer to Google Ads customer match. Before, a test order could be reported as a real sale. A status change made outside the test, such as by a payment gateway later, is not covered. Neither is Stape's one-time customer match backfill of older orders.
 
 = 2.6.9 =
 * Contact Form 7: Its Google reCAPTCHA no longer loads on the pages a test opens. CheckView tried to remove it but usually did so before Contact Form 7 had added it. Until now an error from Google could stop the test from submitting the form.
@@ -758,6 +761,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.10 =
+Stape users: with Disable Actions on, a test order is no longer sent to your Stape server container by its order webhooks or to Google Ads customer match.
 
 = 2.6.9 =
 Contact Form 7: its reCAPTCHA and built-in Cloudflare Turnstile no longer load during CheckView tests. Until now an error from Google could stop a test from submitting the form. Your visitors still get both.
