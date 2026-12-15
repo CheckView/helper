@@ -209,7 +209,8 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 = 2.6.9 =
 * Contact Form 7: Its Google reCAPTCHA no longer loads on the pages a test opens. CheckView tried to remove it but usually did so before Contact Form 7 had added it. Until now an error from Google could stop the test from submitting the form.
-* Contact Form 7: The Cloudflare Turnstile built into Contact Form 7 6.2 or later no longer loads on the pages a test opens. Your visitors still get both. Test pages served from a full-page cache are not covered.
+* Contact Form 7: The Cloudflare Turnstile built into Contact Form 7 6.2 or later no longer loads on the pages a test opens.
+* Contact Form 7: Your visitors still get both reCAPTCHA and Turnstile. Test pages served from a full-page cache are not covered by either change.
 
 = 2.6.8 =
 * WooCommerce: A test order no longer sends a "new order" alert to phones that use the WooCommerce mobile app (WooCommerce 10.7 or later). This applies whatever the test's Disable Actions setting. Until now tapping the alert opened an order CheckView had already deleted. Alerts sent by WordPress.com through Jetpack rather than by WooCommerce itself are not covered.
