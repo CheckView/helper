@@ -480,6 +480,90 @@ cv_t_site_with_cache();
 $_REQUEST[ CheckView::PARAM_TEST_ID ] = TEST_UUID;
 check( 'order with a test ID goes to CheckView', CHECKVIEW_EMAIL === cv_t_order_email() );
 
+// 6b. Script dequeue for the test runner, including Contact Form 7's own
+// Turnstile (handle `cloudflare-turnstile`), which is dequeued only while
+// CF7's Turnstile is active because the handle name is generic.
+function wp_dequeue_script( $handle ) {
+	$GLOBALS['cv_t_dequeued'][] = $handle;
+}
+function wp_dequeue_style( $handle ) {
+	$GLOBALS['cv_t_dequeued'][] = 'style:' . $handle;
+}
+/** Records hooks the class registers through its loader. */
+class CV_T_Loader {
+	public function add_action( $hook, $component, $callback, $priority = 10, $args = 1 ) {
+		$GLOBALS['cv_t_loader_hooks'][] = $hook;
+	}
+}
+/**
+ * Runs dequeue_scripts() as the `wp_enqueue_scripts` hook would, then the
+ * footer callback it registers. Returns the handles dequeued in each.
+ */
+function cv_t_dequeue_run( $bot ) {
+	cv_t_site_with_cache();
+	if ( $bot ) {
+		$_GET[ CheckView::PARAM_TEST_TYPE ]     = 'form';
+		$_REQUEST[ CheckView::PARAM_TEST_TYPE ] = 'form';
+		$_GET[ CheckView::PARAM_TEST_ID ]       = TEST_UUID;
+		$_REQUEST[ CheckView::PARAM_TEST_ID ]   = TEST_UUID;
+		$_SERVER['HTTP_X_CHECKVIEW_SIGNATURE']  = cv_t_signature();
+		$_SERVER['REMOTE_ADDR']                 = BOT_IP;
+	}
+	$GLOBALS['cv_t_dequeued'] = array();
+	$GLOBALS['cv_t_hooks']['wp_print_footer_scripts'] = array();
+	$ref = new ReflectionClass( 'CheckView' );
+	$cv  = $ref->newInstanceWithoutConstructor();
+	$prop = $ref->getProperty( 'loader' );
+	if ( PHP_VERSION_ID < 80100 ) {
+		$prop->setAccessible( true ); // A no-op from PHP 8.1, deprecated in 8.5.
+	}
+	$prop->setValue( $cv, new CV_T_Loader() );
+	$cv->dequeue_scripts();
+	$main = $GLOBALS['cv_t_dequeued'];
+	$GLOBALS['cv_t_dequeued'] = array();
+	foreach ( $GLOBALS['cv_t_hooks']['wp_print_footer_scripts'] as $cb ) {
+		call_user_func( $cb );
+	}
+	return array( $main, $GLOBALS['cv_t_dequeued'] );
+}
+
+// Without CF7's Turnstile class (older CF7, or no CF7).
+list( $cv_t_main, $cv_t_footer ) = cv_t_dequeue_run( true );
+check( 'dequeue, no CF7 Turnstile: Fluent Turnstile dequeued', in_array( 'turnstile', $cv_t_main, true ) && in_array( 'turnstile', $cv_t_footer, true ) );
+check( 'dequeue, no CF7 Turnstile: CF7 reCAPTCHA dequeued', in_array( 'wpcf7-recaptcha', $cv_t_main, true ) );
+check( 'dequeue, no CF7 Turnstile: cloudflare-turnstile left alone', ! in_array( 'cloudflare-turnstile', array_merge( $cv_t_main, $cv_t_footer ), true ) );
+check( 'dequeue, no CF7 Turnstile: helper reports it inactive', false === CheckView::is_cf7_turnstile_active() );
+
+/** Stand-in for CF7 6.2's service class; `$active` mirrors sitekey + secret set. */
+class WPCF7_Turnstile {
+	public static $active = false;
+	private static $instance;
+	public static function get_instance() {
+		self::$instance = self::$instance ?? new self();
+		return self::$instance;
+	}
+	public function is_active() {
+		return self::$active;
+	}
+}
+
+// CF7 6.2 present but Turnstile not configured: the handle may be another plugin's.
+WPCF7_Turnstile::$active = false;
+list( $cv_t_main, $cv_t_footer ) = cv_t_dequeue_run( true );
+check( 'dequeue, CF7 Turnstile off: cloudflare-turnstile left alone', ! in_array( 'cloudflare-turnstile', array_merge( $cv_t_main, $cv_t_footer ), true ) );
+
+// CF7 Turnstile configured: dequeued for the runner, in the head pass and the footer pass.
+WPCF7_Turnstile::$active = true;
+list( $cv_t_main, $cv_t_footer ) = cv_t_dequeue_run( true );
+check( 'dequeue, CF7 Turnstile on: helper reports it active', true === CheckView::is_cf7_turnstile_active() );
+check( 'dequeue, CF7 Turnstile on: cloudflare-turnstile dequeued', in_array( 'cloudflare-turnstile', $cv_t_main, true ) );
+check( 'dequeue, CF7 Turnstile on: cloudflare-turnstile dequeued again in the footer', in_array( 'cloudflare-turnstile', $cv_t_footer, true ) );
+check( 'dequeue, CF7 Turnstile on: Fluent Turnstile still dequeued', in_array( 'turnstile', $cv_t_main, true ) && in_array( 'turnstile', $cv_t_footer, true ) );
+
+// A real visitor keeps every script, CF7 Turnstile included.
+list( $cv_t_main, $cv_t_footer ) = cv_t_dequeue_run( false );
+check( 'dequeue, visitor: nothing dequeued', array() === $cv_t_main && array() === $cv_t_footer );
+
 // 7. The refresh is wired up: scheduled hourly on `init`, handled by the
 // refresh function. Loaded last, since the admin class registers many hooks.
 require CHECKVIEW_ADMIN_DIR . 'class-checkview-admin.php';
