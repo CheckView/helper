@@ -36,8 +36,9 @@
  *     init_tracking().
  *   - option_gtm_server_side_webhooks_container_url: gtm-server-side,
  *     includes/class-gtm-server-side-helpers.php, send_webhook_request().
- *   - woocommerce_new_order: its
- *     includes/class-gtm-server-side-api-data-manager-ingest.php, init().
+ *   - gtm_server_side_handler_data_manager_ingest_endpoint: its
+ *     includes/class-gtm-server-side-handler-data-manager-ingest.php,
+ *     get_formatted_endpoint_url().
  *
  * Not covered here: that the class is only built for a signed CheckView
  * request (wiring in class-checkview.php).
@@ -117,15 +118,6 @@ function do_action( $hook, ...$args ) {
 function remove_all_actions( $hook ) {
 	unset( $GLOBALS['cv_t_hooks'][ $hook ] );
 	return true;
-}
-function remove_action( $hook, $cb, $priority = 10 ) {
-	foreach ( $GLOBALS['cv_t_hooks'][ $hook ][ $priority ] ?? array() as $i => $entry ) {
-		if ( $entry[0] === $cb ) {
-			unset( $GLOBALS['cv_t_hooks'][ $hook ][ $priority ][ $i ] );
-			return true;
-		}
-	}
-	return false;
 }
 function current_filter() {
 	return end( $GLOBALS['cv_t_current'] );
@@ -548,72 +540,34 @@ if ( ! $cv_t_meta ) {
 
 echo "\nStape\n";
 
-// Its send_webhook_request(): reads the address, sends only when there is one.
-$url_option = 'gtm_server_side_webhooks_container_url';
-$sent       = array();
-$webhook    = function () use ( &$sent, $url_option ) {
-	if ( ! empty( get_option( $url_option ) ) ) {
-		$sent[] = 'webhook';
-	}
-};
+$webhook_option = 'gtm_server_side_webhooks_container_url';
+$webhook_url    = 'https://sgtm.example.test/webhook';
+$ingest_filter  = 'gtm_server_side_handler_data_manager_ingest_endpoint';
+$ingest_url     = 'https://abcd.eu.stape.io/stape-api/key/v2/data-manager/ingest';
 
-// A store without Stape: the new order is left alone.
+// Nothing set up in Stape: nothing to hold.
 cv_t_request( TEST_UUID );
-$others = 0;
-add_action( 'woocommerce_new_order', function () use ( &$others ) { ++$others; }, 10, 0 );
-do_action( 'woocommerce_new_order', 1 );
+cv_t_check( 'no addresses set up: both stay as they are', false === get_option( $webhook_option ) && '' === apply_filters( $ingest_filter, '' ) );
 do_action( 'shutdown' );
-cv_t_check( 'no Stape: other new order listeners run and nothing is logged', 1 === $others && array() === Checkview_Admin_Logs::$lines );
+cv_t_check( 'and nothing is logged', array() === Checkview_Admin_Logs::$lines );
 
-// Declared inside an `if` so the check above runs without the class.
-if ( ! class_exists( 'GTM_Server_Side_API_Data_Manager_Ingest', false ) ) {
-	/** Stape's customer match listener. Keeps the key it read first, as the plugin does. */
-	class GTM_Server_Side_API_Data_Manager_Ingest {
-		public static $sent = 0;
-		public static $key  = '';
-		private static $instance;
-		public static function instance() {
-			self::$instance = self::$instance ?? new self();
-			return self::$instance;
-		}
-		public function woocommerce_new_order() {
-			if ( '' !== self::$key ) {
-				++self::$sent;
-			}
-		}
-	}
-}
-/** The store's new order, with Stape's two listeners on it. */
-$new_order = function ( $test_id ) use ( $webhook, &$sent ) {
-	$sent = array();
-	GTM_Server_Side_API_Data_Manager_Ingest::$sent = 0;
-	cv_t_request( $test_id );
-	add_action( 'woocommerce_new_order', $webhook, 10, 0 );
-	add_action( 'woocommerce_new_order', array( GTM_Server_Side_API_Data_Manager_Ingest::instance(), 'woocommerce_new_order' ), 10, 2 );
-	do_action( 'woocommerce_new_order', 1, 'order' );
-	do_action( 'shutdown' );
-};
+$GLOBALS['cv_t_options'][ $webhook_option ] = $webhook_url;
 
-// Stape active, neither feature set up: nothing to hold, nothing to log.
-$new_order( TEST_UUID );
-cv_t_check( 'Stape not set up to send: nothing is logged as held', array() === $sent && array() === Checkview_Admin_Logs::$lines );
-
-$GLOBALS['cv_t_options'][ $url_option ] = 'https://sgtm.example.test/webhook';
-$new_order( TEST_UUID );
-cv_t_check( 'held test request: no order webhook', array() === $sent );
+cv_t_request( TEST_UUID );
+cv_t_check( 'held test request: the order webhooks have no address', '' === get_option( $webhook_option ) );
+do_action( 'shutdown' );
 cv_t_check( 'it is logged', cv_t_logged( 'Stape for test [' . TEST_UUID . ']' ) );
-$new_order( OTHER_UUID );
-cv_t_check( 'any other request: the webhook is sent', array( 'webhook' ) === $sent && array() === Checkview_Admin_Logs::$lines );
 
-unset( $GLOBALS['cv_t_options'][ $url_option ] );
-$GLOBALS['cv_t_options']['gtm_server_side_field_cust_match_container_api_key'] = 'key';
-GTM_Server_Side_API_Data_Manager_Ingest::$key = 'key';
-$new_order( TEST_UUID );
-cv_t_check( 'held test request: the customer is not sent to customer match, with the key already read', 0 === GTM_Server_Side_API_Data_Manager_Ingest::$sent );
+cv_t_request( TEST_UUID );
+cv_t_check( 'held test request: customer match has no address', '' === apply_filters( $ingest_filter, $ingest_url ) );
+do_action( 'shutdown' );
 cv_t_check( 'it is logged too', cv_t_logged( 'Stape for test [' . TEST_UUID . ']' ) );
-$new_order( OTHER_UUID );
-cv_t_check( 'any other request: the customer is sent', 1 === GTM_Server_Side_API_Data_Manager_Ingest::$sent );
-unset( $GLOBALS['cv_t_options']['gtm_server_side_field_cust_match_container_api_key'] );
+
+cv_t_request( OTHER_UUID );
+cv_t_check( 'a test with Disable Actions off: both addresses stay', $webhook_url === get_option( $webhook_option ) && $ingest_url === apply_filters( $ingest_filter, $ingest_url ) );
+do_action( 'shutdown' );
+cv_t_check( 'nothing is logged for it', array() === Checkview_Admin_Logs::$lines );
+unset( $GLOBALS['cv_t_options'][ $webhook_option ] );
 
 /* ---- Test id from the constant (last: a constant cannot be removed) ------ */
 
