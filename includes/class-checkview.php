@@ -700,10 +700,11 @@ class CheckView {
 			// during template rendering, which runs after wp_enqueue_scripts.
 			// CF7's reCAPTCHA is enqueued on wp_enqueue_scripts at priority
 			// 20, the same priority as this method. Both plugins hook in on
-			// plugins_loaded at 10, and checkview/ loads before
-			// contact-form-7/, so this method runs first and the dequeue above
-			// misses it. It is a footer script, so the footer pass catches it
-			// (and its google-recaptcha dependency with it).
+			// plugins_loaded at 10, and checkview/ usually loads before
+			// contact-form-7/ (not when CF7 is network-activated), so this
+			// method can run first and the dequeue above then misses it. It is
+			// a footer script, so the footer pass catches it either way (and
+			// its google-recaptcha dependency with it).
 			add_action(
 				'wp_print_footer_scripts',
 				function () use ( $cf7_turnstile ) {
