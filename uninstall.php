@@ -39,6 +39,9 @@ if ( $checkview_delete_all ) {
 
 	wp_clear_scheduled_hook( 'checkview_test_users_cleanup_cron' );
 	wp_clear_scheduled_hook( 'checkview_saas_ip_refresh_cron' );
+	wp_clear_scheduled_hook( 'checkview_gf_deferred_entry_delete' );
+	wp_clear_scheduled_hook( 'checkview_ff_deferred_entry_delete' );
+	wp_clear_scheduled_hook( 'checkview_nf_deferred_entry_delete' );
 	foreach ( array( '_checkview_test_user', 'checkview_test_user_skipped', 'checkview_test_user_attempts' ) as $checkview_user_meta_key ) {
 		delete_metadata( 'user', 0, $checkview_user_meta_key, '', true );
 	}

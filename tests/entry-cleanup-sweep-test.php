@@ -23,6 +23,7 @@ if ( 'cli' !== PHP_SAPI ) {
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'MINUTE_IN_SECONDS', 60 );
 define( 'HOUR_IN_SECONDS', 3600 );
+define( 'DAY_IN_SECONDS', 86400 );
 
 // A die() in the code under test exits 0 with no summary; count that as a failure.
 register_shutdown_function(
@@ -45,6 +46,7 @@ function cv_t_reset() {
 		'logs'      => array(),
 		'actions'   => array(),
 		'steal'     => array(), // Option names another request deletes first.
+		'entries'   => array(), // type => id => created, GMT Unix time (FF: stored local).
 	);
 }
 cv_t_reset();
@@ -63,7 +65,7 @@ function add_action( $hook, $cb, $prio = 10, $args = 1 ) {
 
 function add_option( $name, $value = '', $deprecated = '', $autoload = null ) {
 	if ( isset( $GLOBALS['cv_t']['options'][ $name ] ) ) {
-		return false; // Same as WordPress: the INSERT hits the unique key.
+		return false; // Same as WordPress: add_option() returns false when the option exists.
 	}
 	$GLOBALS['cv_t']['options'][ $name ] = array(
 		'id'       => $GLOBALS['cv_t']['next_id']++,
@@ -141,6 +143,51 @@ class CV_T_WPDB {
 }
 $GLOBALS['wpdb'] = new CV_T_WPDB();
 
+
+/* Entry lookups the sweep uses to check an entry is the test's own. */
+const CV_T_SITE_OFFSET = -5 * 3600; // Site time zone for Fluent Forms' local created_at.
+
+function get_post( $id ) {
+	$c = $GLOBALS['cv_t']['entries']['nf'][ $id ] ?? null;
+	return null === $c ? null : (object) array( 'post_type' => 'nf_sub', 'post_date_gmt' => gmdate( 'Y-m-d H:i:s', $c ) );
+}
+function get_gmt_from_date( $local ) {
+	return gmdate( 'Y-m-d H:i:s', strtotime( $local . ' UTC' ) - CV_T_SITE_OFFSET );
+}
+function is_wp_error( $thing ) {
+	return $thing instanceof WP_Error;
+}
+class WP_Error {}
+
+/** Declares GFAPI and wpFluent() on demand, so a test can run first with them missing. */
+function cv_t_plugins_on() {
+	if ( ! class_exists( 'GFAPI' ) ) {
+		eval( 'class GFAPI { public static function get_entry( $id ) {
+			$c = $GLOBALS["cv_t"]["entries"]["gf"][ $id ] ?? null;
+			return null === $c ? new WP_Error() : array( "id" => $id, "date_created" => gmdate( "Y-m-d H:i:s", $c ) );
+		} }' );
+	}
+	if ( ! function_exists( 'wpFluent' ) ) {
+		eval( 'class CV_T_FF_Query {
+			private $w = array();
+			public function table( $t ) { return $this; }
+			public function where( $col, $op, $val = null ) { $this->w[ $col ] = null === $val ? $op : $val; return $this; }
+			public function first() {
+				$c = $GLOBALS["cv_t"]["entries"]["ff"][ $this->w["id"] ] ?? null;
+				if ( null === $c || $c["form"] !== (int) $this->w["form_id"] ) { return null; }
+				return (object) array( "created_at" => gmdate( "Y-m-d H:i:s", $c["at"] + CV_T_SITE_OFFSET ) );
+			}
+		}
+		function wpFluent() { return new CV_T_FF_Query(); }' );
+	}
+}
+
+/** Adds an entry to a fake form plugin, created $ago seconds ago. */
+function cv_t_entry( $type, $id, $ago, $form = 0 ) {
+	$at = time() - $ago;
+	$GLOBALS['cv_t']['entries'][ $type ][ $id ] = 'ff' === $type ? array( 'at' => $at, 'form' => $form ) : $at;
+}
+
 /*
  * The plugins' deferred-delete handlers live in checkview-functions.php. These
  * copies record the call and, like the real ones, forget the record first
@@ -198,75 +245,126 @@ check( 'refusals add nothing', 2 === count( $GLOBALS['cv_t']['options'] ) );
 
 // 2. Records not yet due stay: the normal cron event still has its 15 minutes.
 cv_t_reset();
+cv_t_entry( 'nf', 10, 16 * MINUTE_IN_SECONDS );
 checkview_queue_entry_cleanup( 'nf', 10 );
 cv_t_age( $p . 'nf_10', 16 * MINUTE_IN_SECONDS );
 check( 'not due: nothing handled', 0 === checkview_sweep_entry_cleanups() );
 check( 'not due: record kept', isset( $GLOBALS['cv_t']['options'][ $p . 'nf_10' ] ) );
 check( 'not due: no delete', array() === $GLOBALS['cv_t']['deleted'] );
 
-// 3. Due records are deleted through the plugin handlers, and stale cron events go.
+// 3. Form plugin inactive: the record waits instead of being used up.
+cv_t_reset();
+cv_t_entry( 'gf', 20, HOUR_IN_SECONDS );
+checkview_queue_entry_cleanup( 'gf', 20 );
+cv_t_age( $p . 'gf_20', 50 * MINUTE_IN_SECONDS );
+check( 'gf inactive: GFAPI really missing here', ! class_exists( 'GFAPI' ) );
+check( 'gf inactive: nothing handled', 0 === checkview_sweep_entry_cleanups() );
+check( 'gf inactive: record kept for later', isset( $GLOBALS['cv_t']['options'][ $p . 'gf_20' ] ) );
+cv_t_plugins_on();
+check( 'gf active again: entry deleted', 1 === checkview_sweep_entry_cleanups() && array( 'gf:20' ) === $GLOBALS['cv_t']['deleted'] );
+
+// 4. Due records are deleted through the plugin handlers, with the right args.
 cv_t_reset();
 wp_schedule_single_event( 1000, 'checkview_nf_deferred_entry_delete', array( 10 ) );
 wp_schedule_single_event( 1001, 'checkview_gf_deferred_entry_delete', array( 20 ) );
 wp_schedule_single_event( 1002, 'checkview_ff_deferred_entry_delete', array( 30, 4 ) );
-wp_schedule_single_event( 1003, 'checkview_nf_deferred_entry_delete', array( 99 ) ); // Unrelated entry.
+cv_t_entry( 'nf', 10, 26 * MINUTE_IN_SECONDS );
+cv_t_entry( 'gf', 20, 26 * MINUTE_IN_SECONDS );
+cv_t_entry( 'ff', 30, 26 * MINUTE_IN_SECONDS, 4 );
 checkview_queue_entry_cleanup( 'nf', 10 );
 checkview_queue_entry_cleanup( 'gf', 20 );
 checkview_queue_entry_cleanup( 'ff', 30, 4 );
 foreach ( array( 'nf_10', 'gf_20', 'ff_30' ) as $n ) {
-	cv_t_age( $p . $n, 25 * MINUTE_IN_SECONDS );
+	cv_t_age( $p . $n, 25 * MINUTE_IN_SECONDS ); // Entry created a minute before its record.
 }
-check( 'due: three handled', 3 === checkview_sweep_entry_cleanups() );
+check( 'due: three deleted', 3 === checkview_sweep_entry_cleanups() );
 check( 'due: handlers got the right args', array( 'nf:10', 'gf:20', 'ff:30,4' ) === $GLOBALS['cv_t']['deleted'] );
 check( 'due: records removed', array() === $GLOBALS['cv_t']['options'] );
-check( 'due: their cron events removed', array( 'checkview_nf_deferred_entry_delete|[99]' ) === array_keys( $GLOBALS['cv_t']['cron'] ) );
-check( 'due: one log line', 1 === count( $GLOBALS['cv_t']['logs'] ) && false !== strpos( $GLOBALS['cv_t']['logs'][0], '3 overdue test entries' ) );
+check( 'due: per-test sweep leaves the cron option alone', 3 === count( $GLOBALS['cv_t']['cron'] ) );
+check( 'due: one log line', 1 === count( $GLOBALS['cv_t']['logs'] ) && false !== strpos( $GLOBALS['cv_t']['logs'][0], 'deleted 3, skipped 0' ) );
 
-// 4. Mixed: only the due ones go, oldest first, limit respected.
+// 5. Fluent Forms created_at is local time: converted, not read as UTC.
 cv_t_reset();
-for ( $i = 1; $i <= 30; $i++ ) {
+cv_t_entry( 'ff', 31, 30 * MINUTE_IN_SECONDS, 4 ); // Stored 5 h "behind" UTC.
+checkview_queue_entry_cleanup( 'ff', 31, 4 );
+cv_t_age( $p . 'ff_31', 30 * MINUTE_IN_SECONDS - 5 ); // Record 5 s after the entry.
+check( 'ff local time: entry recognized and deleted', 1 === checkview_sweep_entry_cleanups() && array( 'ff:31,4' ) === $GLOBALS['cv_t']['deleted'] );
+
+// 6. Reused ID: an entry newer than its record is someone else's and is kept.
+cv_t_reset();
+checkview_queue_entry_cleanup( 'gf', 50 );
+cv_t_age( $p . 'gf_50', 3 * DAY_IN_SECONDS );
+cv_t_entry( 'gf', 50, DAY_IN_SECONDS ); // Created two days after the test's record.
+checkview_queue_entry_cleanup( 'nf', 51 );
+cv_t_age( $p . 'nf_51', HOUR_IN_SECONDS );
+cv_t_entry( 'nf', 51, 50 * MINUTE_IN_SECONDS );
+checkview_queue_entry_cleanup( 'ff', 52, 4 );
+cv_t_age( $p . 'ff_52', HOUR_IN_SECONDS );
+cv_t_entry( 'ff', 52, 2 * HOUR_IN_SECONDS, 9 ); // Same ID, other form: not ours.
+check( 'reused id: nothing deleted', 0 === checkview_sweep_entry_cleanups() && array() === $GLOBALS['cv_t']['deleted'] );
+check( 'reused id: records dropped', array() === $GLOBALS['cv_t']['options'] );
+check( 'reused id: logged as skipped', false !== strpos( implode( ' ', $GLOBALS['cv_t']['logs'] ), 'deleted 0, skipped 3' ) );
+
+// 7. Entry already gone: record dropped, handler not called.
+cv_t_reset();
+checkview_queue_entry_cleanup( 'nf', 60 );
+cv_t_age( $p . 'nf_60', HOUR_IN_SECONDS );
+check( 'gone: nothing deleted', 0 === checkview_sweep_entry_cleanups() && array() === $GLOBALS['cv_t']['deleted'] && array() === $GLOBALS['cv_t']['options'] );
+
+// 8. Unreadable, expired and foreign records are dropped without deleting.
+cv_t_reset();
+cv_t_entry( 'nf', 70, 40 * DAY_IN_SECONDS );
+cv_t_entry( 'nf', 71, 2 * HOUR_IN_SECONDS );
+add_option( $p . 'nf_70', ( time() - 31 * DAY_IN_SECONDS ) . '|0' );
+add_option( $p . 'nf_71', '' );
+add_option( $p . 'nf_72', 'garbage' );
+add_option( $p . 'nf_abc', '1|0' );
+add_option( $p . 'xx_5', '1|0' );
+add_option( $p . 'nf_05', '1|0' );
+check( 'junk: nothing deleted', 0 === checkview_sweep_entry_cleanups() && array() === $GLOBALS['cv_t']['deleted'] );
+check( 'junk: all dropped', array() === $GLOBALS['cv_t']['options'] );
+
+// 9. Limit and order: oldest first, 10 per test, the rest next time.
+cv_t_reset();
+for ( $i = 1; $i <= 15; $i++ ) {
+	cv_t_entry( 'nf', $i, 3 * HOUR_IN_SECONDS );
 	checkview_queue_entry_cleanup( 'nf', $i );
 	cv_t_age( $p . 'nf_' . $i, 2 * HOUR_IN_SECONDS );
 }
-check( 'limit: first sweep handles 20', 20 === checkview_sweep_entry_cleanups() );
-check( 'limit: oldest first', 'nf:1' === $GLOBALS['cv_t']['deleted'][0] && 'nf:20' === $GLOBALS['cv_t']['deleted'][19] );
-check( 'limit: second sweep handles the other 10', 10 === checkview_sweep_entry_cleanups() );
-check( 'limit: nothing left', array() === $GLOBALS['cv_t']['options'] );
+check( 'limit: a test deletes 10', 10 === checkview_sweep_entry_cleanups() );
+check( 'limit: oldest first', 'nf:1' === $GLOBALS['cv_t']['deleted'][0] && 'nf:10' === $GLOBALS['cv_t']['deleted'][9] );
+check( 'limit: the next test deletes the other 5', 5 === checkview_sweep_entry_cleanups() && array() === $GLOBALS['cv_t']['options'] );
 
-// 5. Records that are not ours by shape are left alone.
+// 10. Two sweeps at once: the one that loses the delete does not delete the entry again.
 cv_t_reset();
-add_option( $p . 'nf_abc', '1|0' );
-add_option( $p . 'xx_5', '1|0' );
-add_option( $p . 'nf_05', '1|0' ); // Leading zero: not an ID this code writes.
-check( 'foreign shapes: nothing handled', 0 === checkview_sweep_entry_cleanups() );
-check( 'foreign shapes: kept', 3 === count( $GLOBALS['cv_t']['options'] ) );
-
-// 6. Two sweeps at once: the one that loses the delete does not delete the entry again.
-cv_t_reset();
+cv_t_entry( 'nf', 41, 2 * HOUR_IN_SECONDS );
 checkview_queue_entry_cleanup( 'nf', 41 );
 cv_t_age( $p . 'nf_41', HOUR_IN_SECONDS );
 $GLOBALS['cv_t']['steal'] = array( $p . 'nf_41' );
-check( 'race: loser handles nothing', 0 === checkview_sweep_entry_cleanups() );
-check( 'race: loser calls no handler', array() === $GLOBALS['cv_t']['deleted'] );
+check( 'race: loser deletes nothing', 0 === checkview_sweep_entry_cleanups() && array() === $GLOBALS['cv_t']['deleted'] );
 
-// 7. Normal path: the cron handler runs first and forgets the record.
+// 11. Normal path: the cron handler runs first and forgets the record.
 cv_t_reset();
 checkview_queue_entry_cleanup( 'ff', 77, 2 );
 checkview_ff_run_deferred_entry_delete( 77, 2 );
 check( 'cron path: record forgotten', array() === $GLOBALS['cv_t']['options'] );
 check( 'cron path: later sweep has nothing to do', 0 === checkview_sweep_entry_cleanups() );
 
-// 8. Daily event: registered, and the empty string do_action passes is ignored.
+// 12. Daily event: registered, ignores do_action's empty string, takes more, and clears stale cron events.
 check( 'daily: hooked to the helper cleanup event', in_array( 'checkview_sweep_entry_cleanups_daily', $GLOBALS['cv_t_actions']['checkview_test_users_cleanup_cron'] ?? array(), true ) );
 cv_t_reset();
 for ( $i = 1; $i <= 25; $i++ ) {
+	cv_t_entry( 'gf', $i, 2 * DAY_IN_SECONDS );
 	checkview_queue_entry_cleanup( 'gf', $i );
-	cv_t_age( $p . 'gf_' . $i, 86400 );
+	cv_t_age( $p . 'gf_' . $i, DAY_IN_SECONDS );
+	wp_schedule_single_event( 5000 + $i, 'checkview_gf_deferred_entry_delete', array( $i ) );
 }
+wp_schedule_single_event( 9999, 'checkview_gf_deferred_entry_delete', array( 999 ) ); // Unrelated.
 call_user_func( 'checkview_sweep_entry_cleanups_daily', '' );
 check( 'daily: takes more than the per-test limit', 25 === count( $GLOBALS['cv_t']['deleted'] ) );
+check( 'daily: stale cron events removed, others kept', array( 'checkview_gf_deferred_entry_delete|[999]' ) === array_keys( $GLOBALS['cv_t']['cron'] ) );
 
-// 9. The real code is wired the way these stubs assume.
+// 13. The real code is wired the way these stubs assume.
 $functions = file_get_contents( dirname( __DIR__ ) . '/includes/checkview-functions.php' );
 foreach ( array( 'gf', 'ff', 'nf' ) as $t ) {
 	$start = strpos( $functions, 'function checkview_' . $t . '_run_deferred_entry_delete(' );
