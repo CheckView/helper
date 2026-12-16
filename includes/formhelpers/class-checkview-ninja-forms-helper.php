@@ -325,6 +325,8 @@ if ( ! class_exists( 'Checkview_Ninja_Forms_Helper' ) ) {
 						'checkview_nf_deferred_entry_delete',
 						array( (int) $entry_id )
 					);
+					// Second record in case the cron event is lost or cron never runs.
+					checkview_queue_entry_cleanup( 'nf', $entry_id );
 				} else {
 					// Emergency-rollback escape hatch — legacy synchronous deletion.
 					wp_delete_post( $entry_id, true );
@@ -332,6 +334,9 @@ if ( ! class_exists( 'Checkview_Ninja_Forms_Helper' ) ) {
 			}
 
 			checkview_complete_test( $checkview_test_id );
+
+			// Delete earlier test entries that WP-Cron left behind.
+			checkview_sweep_entry_cleanups();
 		}
 
 		/**

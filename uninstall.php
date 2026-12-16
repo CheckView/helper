@@ -39,6 +39,10 @@ if ( $checkview_delete_all ) {
 
 	wp_clear_scheduled_hook( 'checkview_test_users_cleanup_cron' );
 	wp_clear_scheduled_hook( 'checkview_saas_ip_refresh_cron' );
+	// These events carry arguments, which wp_clear_scheduled_hook() would need.
+	wp_unschedule_hook( 'checkview_gf_deferred_entry_delete' );
+	wp_unschedule_hook( 'checkview_ff_deferred_entry_delete' );
+	wp_unschedule_hook( 'checkview_nf_deferred_entry_delete' );
 	foreach ( array( '_checkview_test_user', 'checkview_test_user_skipped', 'checkview_test_user_attempts' ) as $checkview_user_meta_key ) {
 		delete_metadata( 'user', 0, $checkview_user_meta_key, '', true );
 	}
@@ -53,6 +57,14 @@ if ( $checkview_delete_all ) {
 		$wpdb->prepare(
 			"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s",
 			'%' . $wpdb->esc_like( 'CF_TEST_' ) . '%'
+		)
+	);
+
+	// Pending test-entry deletions (includes/checkview-entry-cleanup.php).
+	$wpdb->query(
+		$wpdb->prepare(
+			"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s",
+			$wpdb->esc_like( 'checkview_entry_cleanup_' ) . '%'
 		)
 	);
 }
