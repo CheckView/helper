@@ -2178,6 +2178,7 @@ if ( ! function_exists( 'checkview_gf_run_deferred_entry_delete' ) ) {
 	 * @return void
 	 */
 	function checkview_gf_run_deferred_entry_delete( $entry_id ) {
+		checkview_forget_entry_cleanup( 'gf', $entry_id );
 		if ( ! class_exists( 'GFAPI' ) ) {
 			return; // Gravity Forms not active anymore — nothing to delete.
 		}
@@ -2229,6 +2230,7 @@ if ( ! function_exists( 'checkview_ff_run_deferred_entry_delete' ) ) {
 	 * @return void
 	 */
 	function checkview_ff_run_deferred_entry_delete( $entry_id = 0, $form_id = 0 ) {
+		checkview_forget_entry_cleanup( 'ff', $entry_id );
 		if ( ! function_exists( 'wpFluent' ) ) {
 			return; // Fluent Forms not active anymore — nothing to delete.
 		}
@@ -2294,6 +2296,7 @@ if ( ! function_exists( 'checkview_nf_run_deferred_entry_delete' ) ) {
 	 */
 	function checkview_nf_run_deferred_entry_delete( $entry_id = 0 ) {
 		$entry_id = (int) $entry_id;
+		checkview_forget_entry_cleanup( 'nf', $entry_id );
 		if ( $entry_id <= 0 ) {
 			return;
 		}
@@ -3522,3 +3525,5 @@ if ( ! function_exists( 'checkview_skip_application_password_for_checkview' ) ) 
 	}
 }
 add_filter( 'application_password_is_api_request', 'checkview_skip_application_password_for_checkview' );
+
+require_once __DIR__ . '/checkview-entry-cleanup.php';

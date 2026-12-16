@@ -55,4 +55,12 @@ if ( $checkview_delete_all ) {
 			'%' . $wpdb->esc_like( 'CF_TEST_' ) . '%'
 		)
 	);
+
+	// Pending test-entry deletions (includes/checkview-entry-cleanup.php).
+	$wpdb->query(
+		$wpdb->prepare(
+			"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s",
+			$wpdb->esc_like( 'checkview_entry_cleanup_' ) . '%'
+		)
+	);
 }

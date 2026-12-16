@@ -207,6 +207,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 == Changelog ==
 
+= 2.6.11 =
+* Forms: Test entries in Gravity Forms, Fluent Forms and Ninja Forms are now deleted even when WP-Cron does not run on the site or loses the scheduled delete. Until now such entries could pile up in the form plugin. Each later test, and CheckView's daily cleanup, now deletes any test entry still there 20 minutes after its test.
+
 = 2.6.10 =
 * Tracking: When a test runs with Disable Actions on, the Stape Conversion Tracking plugin no longer sends the test order to your server container through its order webhooks. It also no longer adds the test's customer to Google Ads Customer Match. Until now a test order could be reported as a real sale this way. Purchase events that Stape sends from the browser are blocked separately by CheckView's test browser.
 * Tracking: A status change made outside the test is not covered, such as one made later by a payment gateway. Stape's one-time upload of past customers to Customer Match is not covered either.

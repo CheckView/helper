@@ -57,6 +57,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: php tests/outbound-watch-test.php
         if: ${{ !cancelled() }}
+      - run: php tests/entry-cleanup-sweep-test.php
+        if: ${{ !cancelled() }}
       - run: php tests/opcache-restrict-test.php
         if: ${{ !cancelled() }}
       # Real OPcache: refused, allowed, and allowed for a relative CLI path.
