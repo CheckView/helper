@@ -4,7 +4,7 @@
  *
  * Gravity Forms, Fluent Forms and Ninja Forms tests leave a real entry in the
  * form plugin. The helper deletes it about 15 minutes later through a one-off
- * WP-Cron event (see checkview_*_run_deferred_entry_delete()), so that add-ons
+ * WP-Cron event (checkview_*_run_deferred_entry_delete() below), so that add-ons
  * which process entries in the background can still read it.
  *
  * That event can be lost:
@@ -19,12 +19,13 @@
  * each other's records. A sweep deletes the entry behind each record once it
  * is older than the deferral window. It runs after each test submission, which
  * needs no cron at all, and on the helper's daily cleanup event. When the
- * normal cron event does run, it removes the record itself.
+ * normal cron event does run, it claims the record itself and applies the
+ * same ownership check.
  *
  * Safety rules of the sweep:
- * - It deletes only an entry that was created no later than its record. An
- *   entry ID that the form plugin handed out again later (plugin reinstalled,
- *   auto-increment reset) is left alone.
+ * - The sweep and the cron event delete only an entry that was created no
+ *   later than its record. An entry ID that the form plugin handed out again
+ *   later (plugin reinstalled, auto-increment reset) is left alone.
  * - It does not consume a record while the form plugin is inactive, so the
  *   entry is still deleted once the plugin is back.
  * - Records older than 30 days are dropped without deleting anything.
@@ -121,22 +122,6 @@ if ( ! function_exists( 'checkview_queue_entry_cleanup' ) ) {
 	}
 }
 
-if ( ! function_exists( 'checkview_forget_entry_cleanup' ) ) {
-	/**
-	 * Removes the record of a pending deletion once the entry is handled.
-	 *
-	 * @param string $type     gf, ff or nf.
-	 * @param int    $entry_id Entry ID in the form plugin.
-	 * @return void
-	 */
-	function checkview_forget_entry_cleanup( $type, $entry_id ) {
-		$name = checkview_entry_cleanup_option_name( $type, $entry_id );
-		if ( '' !== $name ) {
-			delete_option( $name );
-		}
-	}
-}
-
 if ( ! function_exists( 'checkview_entry_cleanup_plugin_ready' ) ) {
 	/**
 	 * Whether the form plugin behind a record is active, so its entry can be
@@ -200,28 +185,229 @@ if ( ! function_exists( 'checkview_entry_cleanup_created_gmt' ) ) {
 	}
 }
 
-if ( ! function_exists( 'checkview_run_entry_cleanup' ) ) {
+if ( ! function_exists( 'checkview_gf_delete_test_entry' ) ) {
 	/**
-	 * Deletes one test entry through the plugin's own deferred-delete handler.
+	 * Deletes a Gravity Forms test entry. No ownership check: callers check.
 	 *
-	 * The handlers keep their checks: each does nothing when its form plugin is
-	 * gone, and the Ninja Forms one deletes only `nf_sub` posts.
+	 * @param int $entry_id GF entry ID.
+	 * @return void
+	 */
+	function checkview_gf_delete_test_entry( $entry_id ) {
+		if ( ! class_exists( 'GFAPI' ) ) {
+			return; // Gravity Forms not active anymore — nothing to delete.
+		}
+		$result = GFAPI::delete_entry( (int) $entry_id );
+		// Log only real failures. Skip 'invalid_entry_id' — that's the expected
+		// case when the entry was already cleaned up (admin manual delete, etc.)
+		// and would otherwise spam ip-logs (logs file grows unbounded).
+		if ( is_wp_error( $result )
+			&& 'invalid_entry_id' !== $result->get_error_code()
+			&& class_exists( 'Checkview_Admin_Logs' ) ) {
+			Checkview_Admin_Logs::add(
+				'ip-logs',
+				'GF deferred entry delete failed for entry [' . (int) $entry_id . ']: ' . $result->get_error_message()
+			);
+		}
+	}
+}
+
+if ( ! function_exists( 'checkview_ff_delete_test_entry' ) ) {
+	/**
+	 * Deletes a Fluent Forms test submission. No ownership check: callers check.
+	 *
+	 * @param int $entry_id Fluent Forms submission ID.
+	 * @param int $form_id  Fluent Forms form ID.
+	 * @return void
+	 */
+	function checkview_ff_delete_test_entry( $entry_id, $form_id ) {
+		if ( ! function_exists( 'wpFluent' ) ) {
+			return; // Fluent Forms not active anymore — nothing to delete.
+		}
+		$entry_id = (int) $entry_id;
+		$form_id  = (int) $form_id;
+
+		// Defensive: refuse to run with degenerate IDs. FF auto-increments id from 1
+		// and form_id is never zero for real submissions, so a 0/negative pair can
+		// only come from coercion of garbage args (string/array/null) and would
+		// otherwise execute WHERE id=0 AND form_id=0 — a no-op today, but a footgun
+		// if FF ever seeds either column with 0.
+		if ( $entry_id <= 0 || $form_id <= 0 ) {
+			return;
+		}
+
+		wpFluent()->table( 'fluentform_submissions' )
+			->where( 'form_id', $form_id )
+			->where( 'id', '=', $entry_id )
+			->delete();
+		wpFluent()->table( 'fluentform_entry_details' )
+			->where( 'form_id', $form_id )
+			->where( 'submission_id', '=', $entry_id )
+			->delete();
+	}
+}
+
+if ( ! function_exists( 'checkview_nf_delete_test_entry' ) ) {
+	/**
+	 * Deletes a Ninja Forms test submission (`nf_sub` post). No ownership
+	 * check beyond the post type: callers check.
+	 *
+	 * @param int $entry_id NF submission post ID.
+	 * @return void
+	 */
+	function checkview_nf_delete_test_entry( $entry_id ) {
+		$entry_id = (int) $entry_id;
+		if ( $entry_id <= 0 ) {
+			return;
+		}
+		// Post-type confinement: refuse to delete anything that isn't an NF
+		// submission. wp_delete_post() is type-agnostic, so without this
+		// guard a stale/poisoned cron event with an arbitrary post ID could
+		// force-delete unrelated content (pages, products, attachments).
+		if ( 'nf_sub' !== get_post_type( $entry_id ) ) {
+			return;
+		}
+		wp_delete_post( $entry_id, true );
+	}
+}
+
+if ( ! function_exists( 'checkview_entry_cleanup_delete' ) ) {
+	/**
+	 * Deletes one test entry of any of the three plugins.
 	 *
 	 * @param string $type     gf, ff or nf.
 	 * @param int    $entry_id Entry ID in the form plugin.
 	 * @param int    $form_id  Form ID (Fluent Forms only).
 	 * @return void
 	 */
-	function checkview_run_entry_cleanup( $type, $entry_id, $form_id = 0 ) {
-		$args = checkview_entry_cleanup_handler_args( $type, $entry_id, $form_id );
-		if ( null === $args ) {
-			return;
-		}
-		$handler = 'checkview_' . $type . '_run_deferred_entry_delete';
-		if ( function_exists( $handler ) ) {
-			call_user_func_array( $handler, $args );
+	function checkview_entry_cleanup_delete( $type, $entry_id, $form_id = 0 ) {
+		switch ( $type ) {
+			case 'gf':
+				checkview_gf_delete_test_entry( $entry_id );
+				break;
+			case 'ff':
+				checkview_ff_delete_test_entry( $entry_id, $form_id );
+				break;
+			case 'nf':
+				checkview_nf_delete_test_entry( $entry_id );
+				break;
 		}
 	}
+}
+
+if ( ! function_exists( 'checkview_entry_cleanup_is_own_entry' ) ) {
+	/**
+	 * Whether the entry exists and was created no later than its record.
+	 *
+	 * A later entry with the same ID belongs to someone else (the form plugin
+	 * handed the ID out again). One minute of slack covers the record being
+	 * written just after the entry, in the same request.
+	 *
+	 * @param string $type      gf, ff or nf.
+	 * @param int    $entry_id  Entry ID in the form plugin.
+	 * @param int    $form_id   Form ID (Fluent Forms only).
+	 * @param int    $queued_at When the record was written.
+	 * @return bool
+	 */
+	function checkview_entry_cleanup_is_own_entry( $type, $entry_id, $form_id, $queued_at ) {
+		$created = checkview_entry_cleanup_created_gmt( $type, $entry_id, $form_id );
+		return 0 !== $created && $created <= (int) $queued_at + MINUTE_IN_SECONDS;
+	}
+}
+
+if ( ! function_exists( 'checkview_entry_cleanup_cron_may_delete' ) ) {
+	/**
+	 * Gate for the deferred-delete cron event: claims the entry's record and
+	 * answers whether the event may delete the entry.
+	 *
+	 * - With a record: the event deletes only the test's own entry, and only if
+	 *   it wins the claim (a sweep may have taken it). While the form plugin is
+	 *   inactive the record is kept, so a later sweep can still delete it.
+	 * - Without a record (already handled, or scheduled before this release):
+	 *   Gravity Forms and Fluent Forms do nothing, because their IDs can be
+	 *   handed out again after a reinstall. Ninja Forms IDs are post IDs, which
+	 *   WordPress never reuses, so the event deletes as it always did.
+	 *
+	 * @param string $type     gf, ff or nf.
+	 * @param int    $entry_id Entry ID in the form plugin.
+	 * @param int    $form_id  Form ID (Fluent Forms only).
+	 * @return bool
+	 */
+	function checkview_entry_cleanup_cron_may_delete( $type, $entry_id, $form_id = 0 ) {
+		$name = checkview_entry_cleanup_option_name( $type, $entry_id );
+		if ( '' === $name ) {
+			return false;
+		}
+		$value = get_option( $name, false );
+		if ( false === $value ) {
+			return 'nf' === $type;
+		}
+		if ( ! checkview_entry_cleanup_plugin_ready( $type ) ) {
+			return false;
+		}
+		if ( ! delete_option( $name ) ) {
+			return false;
+		}
+		$queued_at = (int) explode( '|', (string) $value )[0];
+		return $queued_at > 0 && checkview_entry_cleanup_is_own_entry( $type, $entry_id, $form_id, $queued_at );
+	}
+}
+
+if ( ! function_exists( 'checkview_gf_run_deferred_entry_delete' ) ) {
+	/**
+	 * Cron handler: deletes a GF entry deferred from form submission.
+	 *
+	 * The deletion is deferred so GF async feed processing (GF_Background_Process)
+	 * has time to load the entry and fire third-party integrations. Without this
+	 * delay, GF_Feed_Processor::task() aborts with "entry not found".
+	 *
+	 * @param int $entry_id GF entry ID.
+	 * @return void
+	 */
+	function checkview_gf_run_deferred_entry_delete( $entry_id ) {
+		if ( checkview_entry_cleanup_cron_may_delete( 'gf', $entry_id ) ) {
+			checkview_gf_delete_test_entry( $entry_id );
+		}
+	}
+	add_action( 'checkview_gf_deferred_entry_delete', 'checkview_gf_run_deferred_entry_delete' );
+}
+
+if ( ! function_exists( 'checkview_ff_run_deferred_entry_delete' ) ) {
+	/**
+	 * Cron handler: deletes a Fluent Forms entry deferred from form submission.
+	 *
+	 * The deletion is deferred so Fluent Forms Pro async feed processing
+	 * (Mailchimp, Webhooks, Slack, Zapier, HubSpot, Pipedrive, etc.) has time to
+	 * load the submission row and fire third-party integrations.
+	 *
+	 * @param int $entry_id Fluent Forms submission ID.
+	 * @param int $form_id  Fluent Forms form ID.
+	 * @return void
+	 */
+	function checkview_ff_run_deferred_entry_delete( $entry_id = 0, $form_id = 0 ) {
+		if ( checkview_entry_cleanup_cron_may_delete( 'ff', $entry_id, $form_id ) ) {
+			checkview_ff_delete_test_entry( $entry_id, $form_id );
+		}
+	}
+	add_action( 'checkview_ff_deferred_entry_delete', 'checkview_ff_run_deferred_entry_delete', 10, 2 );
+}
+
+if ( ! function_exists( 'checkview_nf_run_deferred_entry_delete' ) ) {
+	/**
+	 * Cron handler: deletes a Ninja Forms submission deferred from form
+	 * submission. NF stores submissions as a custom post type (`nf_sub`).
+	 *
+	 * Deferring matches the FF/GF pattern so any NF add-on that queues async
+	 * work keyed on the `nf_sub` post ID has time to run before the post is gone.
+	 *
+	 * @param int $entry_id NF submission post ID.
+	 * @return void
+	 */
+	function checkview_nf_run_deferred_entry_delete( $entry_id = 0 ) {
+		if ( checkview_entry_cleanup_cron_may_delete( 'nf', $entry_id ) ) {
+			checkview_nf_delete_test_entry( $entry_id );
+		}
+	}
+	add_action( 'checkview_nf_deferred_entry_delete', 'checkview_nf_run_deferred_entry_delete' );
 }
 
 if ( ! function_exists( 'checkview_entry_cleanup_handler_args' ) ) {
@@ -261,12 +447,21 @@ if ( ! function_exists( 'checkview_sweep_entry_cleanups' ) ) {
 		global $wpdb;
 
 		$limit = max( 1, (int) $limit );
+
+		// Leave out the records of an inactive form plugin: they wait, and must
+		// not fill the LIMIT window ahead of records that can be handled now.
+		// NOT LIKE '' excludes nothing.
+		$skip_gf = checkview_entry_cleanup_plugin_ready( 'gf' ) ? '' : $wpdb->esc_like( CHECKVIEW_ENTRY_CLEANUP_PREFIX . 'gf_' ) . '%';
+		$skip_ff = checkview_entry_cleanup_plugin_ready( 'ff' ) ? '' : $wpdb->esc_like( CHECKVIEW_ENTRY_CLEANUP_PREFIX . 'ff_' ) . '%';
+
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Reads this helper's own records by prefix; there is no API for a prefix lookup.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				'SELECT option_name, option_value FROM %i WHERE option_name LIKE %s ORDER BY option_id ASC LIMIT %d',
+				'SELECT option_name, option_value FROM %i WHERE option_name LIKE %s AND option_name NOT LIKE %s AND option_name NOT LIKE %s ORDER BY option_id ASC LIMIT %d',
 				$wpdb->options,
 				$wpdb->esc_like( CHECKVIEW_ENTRY_CLEANUP_PREFIX ) . '%',
+				$skip_gf,
+				$skip_ff,
 				$limit
 			)
 		);
@@ -315,15 +510,11 @@ if ( ! function_exists( 'checkview_sweep_entry_cleanups' ) ) {
 				continue;
 			}
 
-			// The entry must exist and be no newer than its record. A later
-			// entry with the same ID belongs to someone else. One minute of
-			// slack covers the record being written just after the entry.
-			$created = checkview_entry_cleanup_created_gmt( $type, $entry_id, $form_id );
-			if ( 0 === $created || $created > $queued_at + MINUTE_IN_SECONDS ) {
-				++$skipped;
-			} else {
-				checkview_run_entry_cleanup( $type, $entry_id, $form_id );
+			if ( checkview_entry_cleanup_is_own_entry( $type, $entry_id, $form_id, $queued_at ) ) {
+				checkview_entry_cleanup_delete( $type, $entry_id, $form_id );
 				++$deleted;
+			} else {
+				++$skipped; // Already gone, or the ID now belongs to someone else.
 			}
 
 			if ( $unschedule_cron ) {
