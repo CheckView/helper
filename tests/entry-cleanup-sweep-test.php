@@ -79,6 +79,17 @@ function get_option( $name, $default = false ) {
 	return isset( $GLOBALS['cv_t']['options'][ $name ] ) ? $GLOBALS['cv_t']['options'][ $name ]['value'] : $default;
 }
 
+function update_option( $name, $value, $autoload = null ) {
+	if ( ! isset( $GLOBALS['cv_t']['options'][ $name ] ) ) {
+		return add_option( $name, $value, '', $autoload );
+	}
+	if ( $GLOBALS['cv_t']['options'][ $name ]['value'] === $value ) {
+		return false; // Same as WordPress: nothing changed.
+	}
+	$GLOBALS['cv_t']['options'][ $name ]['value'] = $value;
+	return true;
+}
+
 function delete_option( $name ) {
 	if ( in_array( $name, $GLOBALS['cv_t']['steal'], true ) ) {
 		unset( $GLOBALS['cv_t']['options'][ $name ] ); // Another request won the race.
@@ -259,7 +270,9 @@ check( 'record name is prefix + type + entry', isset( $GLOBALS['cv_t']['options'
 check( 'record is not autoloaded', false === $GLOBALS['cv_t']['options'][ $p . 'nf_7288' ]['autoload'] );
 check( 'record value is time|form', (bool) preg_match( '/^\d{10}\|0$/', $GLOBALS['cv_t']['options'][ $p . 'nf_7288' ]['value'] ) );
 check( 'ff record keeps the form id', checkview_queue_entry_cleanup( 'ff', 55, 3 ) && '|3' === substr( $GLOBALS['cv_t']['options'][ $p . 'ff_55' ]['value'], -2 ) );
-check( 'same entry twice is one record', false === checkview_queue_entry_cleanup( 'nf', 7288 ) && 2 === count( $GLOBALS['cv_t']['options'] ) );
+cv_t_age( $p . 'nf_7288', 3 * DAY_IN_SECONDS ); // A stale record from an earlier entry with this ID.
+check( 'same id again refreshes the one record', true === checkview_queue_entry_cleanup( 'nf', 7288 ) && 2 === count( $GLOBALS['cv_t']['options'] ) );
+check( 'refreshed record carries the new time', abs( (int) $GLOBALS['cv_t']['options'][ $p . 'nf_7288' ]['value'] - time() ) < 5 );
 check( 'unknown type refused', false === checkview_queue_entry_cleanup( 'cf7', 9 ) );
 check( 'zero id refused', false === checkview_queue_entry_cleanup( 'gf', 0 ) );
 check( 'negative id refused', false === checkview_queue_entry_cleanup( 'gf', -4 ) );

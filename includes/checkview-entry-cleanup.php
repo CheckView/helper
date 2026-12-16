@@ -118,7 +118,15 @@ if ( ! function_exists( 'checkview_queue_entry_cleanup' ) ) {
 			return false;
 		}
 		// Value: queued time and form ID. Not autoloaded: only the sweep reads it.
-		return (bool) add_option( $name, time() . '|' . max( 0, (int) $form_id ), '', false );
+		$value = time() . '|' . max( 0, (int) $form_id );
+		if ( add_option( $name, $value, '', false ) ) {
+			return true;
+		}
+		// A record for this ID already exists: left from an earlier entry with
+		// the same ID (form plugin reinstalled, IDs restarted). The ID is this
+		// test's now, so refresh the record. Kept stale, its older time would
+		// make the new entry look like someone else's.
+		return (bool) update_option( $name, $value, false );
 	}
 }
 
