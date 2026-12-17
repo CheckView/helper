@@ -7,7 +7,7 @@ Tested up to: 7.2
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.6.10
+Stable tag: 2.6.11
 
 [CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
 
@@ -206,6 +206,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 3. CheckView general settings.
 
 == Changelog ==
+
+= 2.6.11 =
+* Forms: Test entries in Gravity Forms, Fluent Forms and Ninja Forms are now deleted even when WP-Cron does not run on the site or loses the scheduled delete. This applies to tests run after this update. Each later test, and CheckView's daily cleanup, deletes test entries still there 20 minutes after their test. Until now such entries could pile up in the form plugin.
 
 = 2.6.10 =
 * Tracking: When a test runs with Disable Actions on, the Stape Conversion Tracking plugin no longer sends the test order to your server container through its order webhooks. It also no longer adds the test's customer to Google Ads Customer Match. Until now a test order could be reported as a real sale this way. Purchase events that Stape sends from the browser are blocked separately by CheckView's test browser.
@@ -762,6 +765,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.11 =
+Gravity Forms, Fluent Forms and Ninja Forms: test entries are now deleted even on sites where WP-Cron does not run.
 
 = 2.6.10 =
 Stape users: with Disable Actions on, a test order no longer reaches your server container through Stape's order webhooks. Its customer is no longer added to Google Ads Customer Match.

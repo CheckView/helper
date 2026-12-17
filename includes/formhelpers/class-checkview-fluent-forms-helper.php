@@ -504,6 +504,8 @@ if ( ! class_exists( 'Checkview_Fluent_Forms_Helper' ) ) {
 					'checkview_ff_deferred_entry_delete',
 					array( (int) $entry_id, (int) $form_id )
 				);
+				// Second record in case the cron event is lost or cron never runs.
+				checkview_queue_entry_cleanup( 'ff', $entry_id, $form_id );
 			} else {
 				// Emergency-rollback escape hatch — legacy synchronous deletion.
 				wpFluent()->table( 'fluentform_submissions' )
@@ -517,6 +519,9 @@ if ( ! class_exists( 'Checkview_Fluent_Forms_Helper' ) ) {
 			}
 
 			checkview_complete_test( $checkview_test_id );
+
+			// Delete earlier test entries that WP-Cron left behind.
+			checkview_sweep_entry_cleanups();
 		}
 
 		/**

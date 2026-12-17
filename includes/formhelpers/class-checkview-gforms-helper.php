@@ -666,6 +666,8 @@ if ( ! class_exists( 'Checkview_Gforms_Helper' ) ) {
 						'checkview_gf_deferred_entry_delete',
 						array( $entry_id )
 					);
+					// Second record in case the cron event is lost or cron never runs.
+					checkview_queue_entry_cleanup( 'gf', $entry_id );
 				} else {
 					// Emergency-rollback escape hatch — legacy synchronous deletion.
 					GFAPI::delete_entry( $entry_id );
@@ -673,6 +675,9 @@ if ( ! class_exists( 'Checkview_Gforms_Helper' ) ) {
 			}
 
 			checkview_complete_test( $checkview_test_id );
+
+			// Delete earlier test entries that WP-Cron left behind.
+			checkview_sweep_entry_cleanups();
 		}
 		/**
 		 * Modifies the submission recipient email addreesss.
