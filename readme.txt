@@ -7,7 +7,7 @@ Tested up to: 7.2
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.6.10
+Stable tag: 2.6.11
 
 [CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
 
@@ -765,6 +765,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.11 =
+Gravity Forms, Fluent Forms and Ninja Forms: test entries are now deleted even on sites where WP-Cron does not run.
 
 = 2.6.10 =
 Stape users: with Disable Actions on, a test order no longer reaches your server container through Stape's order webhooks. Its customer is no longer added to Google Ads Customer Match.
