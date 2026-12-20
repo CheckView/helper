@@ -49,7 +49,19 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 			// plugins, GF Postmark add-on, etc.) so we rewrite the final
 			// recipient just before send.
 			add_filter( 'wp_mail', array( $this, 'redirect_recipient' ), 999, 1 );
+
+			// Priority 1: before mailers that send from pre_wp_mail (Elastic
+			// Email Sender uses 10), so a blocked email never reaches them.
+			add_filter( 'pre_wp_mail', array( $this, 'block_unaddressed_send' ), 1, 2 );
 		}
+
+		/**
+		 * Set by redirect_recipient() when it emptied the recipients of an email
+		 * that reaches nobody; read once by block_unaddressed_send().
+		 *
+		 * @var bool
+		 */
+		private $block_next_send = false;
 
 		/**
 		 * Rewrites the wp_mail recipient to the CheckView test inbox.
@@ -67,28 +79,46 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 		 *   CHECKVIEW_TEST_EMAIL, but still strip Cc/Bcc.
 		 * - APPEND mode: skip if $to already contains CHECKVIEW_TEST_EMAIL.
 		 *
-		 * A third skip leaves an email alone when its To holds no address
-		 * wp_mail() would accept and it has no valid Cc/Bcc: nobody would get
-		 * it, so it must not reach the test inbox (see the comment in the method).
+		 * An email whose To holds no address wp_mail() would accept, and that
+		 * has no valid Cc/Bcc, is not sent to the test inbox: nobody would get
+		 * it (see the comment in the method). Its recipients are emptied and
+		 * block_unaddressed_send() stops it, so no mailer can deliver it to a
+		 * real address either.
 		 *
 		 * @param mixed $atts wp_mail compact args (to/subject/message/headers/attachments).
 		 * @return mixed Modified args (or original if not applicable).
 		 */
 		public function redirect_recipient( $atts ) {
-			if ( ! is_array( $atts ) || empty( $atts['to'] ) ) {
+			$this->block_next_send = false;
+			if ( ! is_array( $atts ) ) {
 				return $atts;
 			}
 
-			// A To with no address wp_mail() would accept (only separators or
-			// blanks, such as two CF7 mail-tags that both rendered empty: ",",
-			// or an invalid address such as "orders@shop") reaches nobody, and
-			// a form plugin's own recipient filter has already left it that way
-			// on purpose. Addressing it to the test inbox here would let a test
-			// pass for an email a real visitor's submission never sends. An
-			// email that still has a valid Cc or Bcc does go out, so it is
-			// redirected.
-			if ( checkview_guard_unaddressed_email() && ! checkview_recipients_have_valid_address( $atts['to'] ) && ! checkview_headers_have_copy_recipients( $atts['headers'] ?? '' ) ) {
-				checkview_log_no_recipients( 'wp_mail backstop', $atts['to'] );
+			// A To with no address wp_mail() would accept (blank, only
+			// separators such as two CF7 mail-tags that both rendered empty:
+			// ",", or an invalid address such as "orders@shop") reaches nobody
+			// through WordPress's own mailer, and a form plugin's own recipient
+			// filter has already left it that way on purpose. Addressing it to
+			// the test inbox here would let a test pass for an email a real
+			// visitor's submission never sends. An email that still has a
+			// valid Cc or Bcc does go out, so it is redirected.
+			//
+			// Leaving the original To in place is not safe either: a mailer
+			// that sends through its own API without is_email() (Elastic Email
+			// Sender) delivered such an email to the site's real address
+			// during a test. So the recipients are emptied and the send is
+			// stopped in block_unaddressed_send().
+			if ( checkview_guard_unaddressed_email() && ! checkview_recipients_have_valid_address( $atts['to'] ?? '' ) && ! checkview_headers_have_copy_recipients( $atts['headers'] ?? '' ) ) {
+				if ( ! empty( $atts['to'] ) ) {
+					checkview_log_no_recipients( 'wp_mail backstop', $atts['to'] );
+				}
+				$atts['to']            = is_array( $atts['to'] ?? '' ) ? array() : '';
+				$atts['headers']       = $this->strip_cc_bcc_headers( $atts['headers'] ?? '' );
+				$this->block_next_send = true;
+				return $atts;
+			}
+
+			if ( empty( $atts['to'] ) ) {
 				return $atts;
 			}
 
@@ -144,6 +174,36 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 			);
 
 			return $atts;
+		}
+
+		/**
+		 * Stops the email redirect_recipient() just emptied, before any mailer sends it.
+		 *
+		 * Core applies the wp_mail filter and then pre_wp_mail to the same
+		 * arguments in one wp_mail() call. The send is stopped only when the
+		 * flag is set and the To is still empty with no valid Cc or Bcc, so a
+		 * later filter that addressed the email again (or a stale flag left by
+		 * a mailer that replaces wp_mail() and never runs pre_wp_mail) cannot
+		 * block a real email. wp_mail() then returns false, as it does when
+		 * WordPress's own mailer has no valid recipient.
+		 *
+		 * @param null|bool $short_circuit Short-circuit value from earlier filters.
+		 * @param mixed     $atts          wp_mail compact args.
+		 * @return null|bool
+		 */
+		public function block_unaddressed_send( $short_circuit, $atts ) {
+			if ( ! $this->block_next_send ) {
+				return $short_circuit;
+			}
+			$this->block_next_send = false;
+			if ( null !== $short_circuit || ! is_array( $atts ) ) {
+				return $short_circuit;
+			}
+			if ( ! checkview_recipients_are_empty( $atts['to'] ?? '' ) || checkview_headers_have_copy_recipients( $atts['headers'] ?? '' ) ) {
+				return $short_circuit;
+			}
+			Checkview_Admin_Logs::add( 'ip-logs', 'wp_mail backstop: stopped an email with no valid recipient, so no mailer can send it during the test.' );
+			return false;
 		}
 
 		/**

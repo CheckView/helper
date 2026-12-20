@@ -207,6 +207,11 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 == Changelog ==
 
+= 2.6.12 =
+* Email tests: When a notification's recipient is not a valid email address, CheckView now stops that email during a test so it cannot reach anyone. Until now it was left as it was and a mailer that sends through its own service without checking the address (such as Elastic Email Sender) could deliver the test email to the site's real recipient. The test still fails, as it does on a site that sends through WordPress's own mailer.
+* Email tests: A recipient that holds an invisible character, such as a non-breaking or zero-width space left by a copy and paste, now counts as a valid address and the test email goes to CheckView's inbox. CheckView's log notes it so the recipient can be retyped, since WordPress's own mailer rejects such an address.
+* Email tests: The log line for an invalid recipient now describes it (its length and whether it holds an @, non-ASCII or control characters) without showing the address.
+
 = 2.6.11 =
 * Forms: Test entries in Gravity Forms, Fluent Forms and Ninja Forms are now deleted even when WP-Cron does not run on the site or loses the scheduled delete. This applies to tests run after this update. Each later test, and CheckView's daily cleanup, deletes test entries still there 20 minutes after their test. Until now such entries could pile up in the form plugin.
 
