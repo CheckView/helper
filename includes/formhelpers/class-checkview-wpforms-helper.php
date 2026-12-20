@@ -327,11 +327,16 @@ if ( ! class_exists( 'Checkview_Wpforms_Helper' ) ) {
 			// WPForms skips a notification with an empty Send To after this
 			// filter, whatever its CC says. A non-empty Send To with no valid
 			// address still reaches WPForms' mailer, which as far as we can
-			// tell hands it to wp_mail(), where a valid CC is still sent. Leave
-			// the email alone only when nobody would get it, so the test fails
-			// as a real submission would.
+			// tell hands it to wp_mail(), where a valid CC is still sent. When
+			// nobody would get it, empty both lists so WPForms skips the send
+			// and the test fails as a real submission would. Leaving the
+			// invalid address is not safe: on WPForms Pro the send can run
+			// later from Action Scheduler, where the wp_mail backstop is not
+			// loaded, and a mailer that skips is_email() could deliver it.
 			if ( checkview_guard_unaddressed_email() && ( checkview_recipients_are_empty( $email['address'] ?? '' ) || ! checkview_recipients_have_valid_address( $email['address'] ?? '', $email['carboncopy'] ?? '' ) ) ) {
 				checkview_log_no_recipients( 'WPForms', $email['address'] ?? '' );
+				$email['address']    = array();
+				$email['carboncopy'] = array();
 				return $email;
 			}
 
