@@ -2639,7 +2639,8 @@ if ( ! function_exists( 'checkview_address_is_sendable' ) ) {
 	/**
 	 * Whether a single bare address would be accepted by the mailer.
 	 *
-	 * Invisible characters (non-breaking and zero-width spaces) are ignored.
+	 * Invisible characters (non-breaking and zero-width spaces, soft hyphens,
+	 * direction marks) are ignored.
 	 * WordPress's own mailer rejects an address that holds one, but a mailer
 	 * that sends through its own API (Elastic Email Sender) passes the address
 	 * on without is_email() and the API delivers it. Counting it as valid only
@@ -2652,7 +2653,7 @@ if ( ! function_exists( 'checkview_address_is_sendable' ) ) {
 	 */
 	function checkview_address_is_sendable( $address ) {
 		static $logged_invisible = false;
-		$visible                 = preg_replace( '/[\x{00A0}\x{1680}\x{180E}\x{2000}-\x{200D}\x{2028}\x{2029}\x{202F}\x{205F}\x{2060}\x{3000}\x{FEFF}]/u', '', $address );
+		$visible                 = preg_replace( '/[\x{00A0}\x{00AD}\x{1680}\x{180E}\x{2000}-\x{200F}\x{2028}-\x{202F}\x{205F}\x{2060}\x{3000}\x{FEFF}]/u', '', $address );
 		if ( is_string( $visible ) && $visible !== $address ) {
 			$sendable = '' !== $visible && checkview_address_is_sendable( $visible );
 			if ( $sendable && ! $logged_invisible && class_exists( 'Checkview_Admin_Logs' ) ) {

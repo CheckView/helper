@@ -501,7 +501,22 @@ cv_t_modes(
 		$r = $bs->redirect_recipient( array( 'to' => 'orders@shop', 'headers' => "From: a@example.com\r\nCc: boss@shop" ) );
 		cv_t_check( "backstop $m: an invalid To is emptied, an invalid Cc stripped", '' === $r['to'] && false === stripos( $r['headers'], 'boss@' ) && false !== strpos( $r['headers'], 'From:' ) );
 		cv_t_check( "backstop $m: an invalid To is stopped before any mailer sends it", false === $bs->block_unaddressed_send( null, $r ) );
-		cv_t_check( "backstop $m: the stop applies to that one send only", null === $bs->block_unaddressed_send( null, $r ) );
+		cv_t_check( "backstop $m: the stop applies to that one email only", null === $bs->block_unaddressed_send( null, array( 'to' => '', 'headers' => '' ) ) );
+		$outer = $bs->redirect_recipient( array( 'to' => 'orders@shop', 'headers' => '' ) );
+		$inner = $bs->redirect_recipient( array( 'to' => 'owner@example.com', 'headers' => '' ) );
+		cv_t_check( "backstop $m: a nested wp_mail() neither clears nor inherits the stop", false === $bs->block_unaddressed_send( null, $outer ) && null === $bs->block_unaddressed_send( null, $inner ) );
+		$r = $bs->redirect_recipient( array( 'to' => '', 'headers' => '' ) );
+		cv_t_check( "backstop $m: a blank To with no Cc or Bcc is stopped", '' === $r['to'] && false === $bs->block_unaddressed_send( null, $r ) );
+		$r = $bs->redirect_recipient( array( 'to' => '', 'headers' => "Cc: boss@example.com" ) );
+		cv_t_check( "backstop $m: a blank To with a valid Cc is redirected and the Cc not left for the real address", cv_t_has_test( $r['to'] ) && ( 'replace' !== $m || false === stripos( $r['headers'], 'boss@' ) ) && null === $bs->block_unaddressed_send( null, $r ) );
+		$r = $bs->redirect_recipient( array( 'to' => "\u{200E}owner@example.com\u{00AD}", 'headers' => '' ) );
+		cv_t_check( "backstop $m: a direction mark and soft hyphen are ignored", cv_t_has_test( $r['to'] ) );
+		$el = cv_t_obj( 'Checkview_Elementor_Helper' );
+		$r  = $el->checkview_override_mail_fields( array( 'email_to' => "submissions@example.com\u{00A0}", 'email_to_cc' => '', 'email_to_bcc' => '' ), null );
+		cv_t_check( "Elementor $m: a To with a trailing non-breaking space goes to the test inbox", cv_t_has_test( $r['email_to'] ) );
+		$wpf = cv_t_obj( 'Checkview_Wpforms_Helper' );
+		$r   = $wpf->checkview_inject_email( array( 'address' => array( 'orders@shop.' ), 'carboncopy' => array( 'x@shop' ), 'replyto' => '' ) );
+		cv_t_check( "WPForms $m: an invalid Send To and CC are emptied so WPForms skips the send", array() === $r['address'] && array() === $r['carboncopy'] );
 		$r = $bs->redirect_recipient( array( 'to' => array( 'orders@shop' ), 'headers' => array() ) );
 		cv_t_check( "backstop $m: an invalid To list is emptied as a list", array() === $r['to'] && false === $bs->block_unaddressed_send( null, $r ) );
 		$r = $bs->redirect_recipient( array( 'to' => 'orders@shop', 'headers' => '' ) );
@@ -539,6 +554,7 @@ $r                           = $el->checkview_override_mail_fields( array( 'emai
 cv_t_check( 'Elementor: a To with a trailing non-breaking space is redirected', CHECKVIEW_TEST_EMAIL === $r['email_to'] );
 cv_t_check( 'validator: a non-breaking space alone is not an address', ! checkview_recipients_have_valid_address( "\u{00A0}" ) );
 cv_t_check( 'validator: a regular space inside an address still fails', ! checkview_recipients_have_valid_address( 'sub missions@example.com' ) );
+cv_t_check( 'validator: invalid UTF-8 is rejected without a warning', ! @checkview_recipients_have_valid_address( "own\xC3er@example.com" ) && null === error_get_last() );
 
 Checkview_Admin_Logs::$lines = array();
 $cf7->checkview_inject_email( array( 'recipient' => "orders@shop\u{00E9}", 'additional_headers' => '' ) );

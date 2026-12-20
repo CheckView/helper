@@ -50,18 +50,19 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 			// recipient just before send.
 			add_filter( 'wp_mail', array( $this, 'redirect_recipient' ), 999, 1 );
 
-			// Priority 1: before mailers that send from pre_wp_mail (Elastic
-			// Email Sender uses 10), so a blocked email never reaches them.
-			add_filter( 'pre_wp_mail', array( $this, 'block_unaddressed_send' ), 1, 2 );
+			// First of all pre_wp_mail callbacks, before mailers that send from
+			// it (Elastic Email Sender uses 10), so a stopped email never
+			// reaches them.
+			add_filter( 'pre_wp_mail', array( $this, 'block_unaddressed_send' ), PHP_INT_MIN, 2 );
 		}
 
 		/**
-		 * Set by redirect_recipient() when it emptied the recipients of an email
-		 * that reaches nobody; read once by block_unaddressed_send().
-		 *
-		 * @var bool
+		 * Key redirect_recipient() adds to the wp_mail args of an email whose
+		 * recipients it emptied. It travels with that one call's args, so a
+		 * nested wp_mail() or a mailer that never runs pre_wp_mail cannot carry
+		 * it over to another email. Core ignores keys it does not know.
 		 */
-		private $block_next_send = false;
+		const STOP_KEY = 'checkview_stop_send';
 
 		/**
 		 * Rewrites the wp_mail recipient to the CheckView test inbox.
@@ -89,10 +90,10 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 		 * @return mixed Modified args (or original if not applicable).
 		 */
 		public function redirect_recipient( $atts ) {
-			$this->block_next_send = false;
 			if ( ! is_array( $atts ) ) {
 				return $atts;
 			}
+			unset( $atts[ self::STOP_KEY ] );
 
 			// A To with no address wp_mail() would accept (blank, only
 			// separators such as two CF7 mail-tags that both rendered empty:
@@ -112,13 +113,16 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 				if ( ! empty( $atts['to'] ) ) {
 					checkview_log_no_recipients( 'wp_mail backstop', $atts['to'] );
 				}
-				$atts['to']            = is_array( $atts['to'] ?? '' ) ? array() : '';
-				$atts['headers']       = $this->strip_cc_bcc_headers( $atts['headers'] ?? '' );
-				$this->block_next_send = true;
+				$atts['to']             = is_array( $atts['to'] ?? '' ) ? array() : '';
+				$atts['headers']        = $this->strip_cc_bcc_headers( $atts['headers'] ?? '' );
+				$atts[ self::STOP_KEY ] = true;
 				return $atts;
 			}
 
-			if ( empty( $atts['to'] ) ) {
+			// A blank To with no valid Cc or Bcc reaches nobody; with the guard
+			// off it is left as before. A blank To with a valid Cc or Bcc does go
+			// out, so it is redirected below like any other email.
+			if ( empty( $atts['to'] ) && ! checkview_headers_have_copy_recipients( $atts['headers'] ?? '' ) ) {
 				return $atts;
 			}
 
@@ -181,10 +185,9 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 		 *
 		 * Core applies the wp_mail filter and then pre_wp_mail to the same
 		 * arguments in one wp_mail() call. The send is stopped only when the
-		 * flag is set and the To is still empty with no valid Cc or Bcc, so a
-		 * later filter that addressed the email again (or a stale flag left by
-		 * a mailer that replaces wp_mail() and never runs pre_wp_mail) cannot
-		 * block a real email. wp_mail() then returns false, as it does when
+		 * args carry STOP_KEY and the To is still empty with no valid Cc or
+		 * Bcc, so a later filter that addressed the email again cannot have a
+		 * real email blocked. wp_mail() then returns false, as it does when
 		 * WordPress's own mailer has no valid recipient.
 		 *
 		 * @param null|bool $short_circuit Short-circuit value from earlier filters.
@@ -192,11 +195,7 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 		 * @return null|bool
 		 */
 		public function block_unaddressed_send( $short_circuit, $atts ) {
-			if ( ! $this->block_next_send ) {
-				return $short_circuit;
-			}
-			$this->block_next_send = false;
-			if ( null !== $short_circuit || ! is_array( $atts ) ) {
+			if ( null !== $short_circuit || ! is_array( $atts ) || empty( $atts[ self::STOP_KEY ] ) ) {
 				return $short_circuit;
 			}
 			if ( ! checkview_recipients_are_empty( $atts['to'] ?? '' ) || checkview_headers_have_copy_recipients( $atts['headers'] ?? '' ) ) {
