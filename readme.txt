@@ -209,7 +209,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 = 2.6.12 =
 * Email tests: When a notification's recipient is blank or not a valid email address, CheckView now stops that email during a test so it cannot reach anyone. Until now an invalid address was left as it was and a mailer that sends through its own service without checking the address (such as Elastic Email Sender) could deliver the test email to the site's real recipient. WPForms is covered too, including notifications WPForms Pro sends later in the background.
-* Email tests: The email check still fails, as it does on a site that sends through WordPress's own mailer.
+* Email tests: With a blank or invalid recipient the test still fails and no email is sent.
 * Email tests: A recipient that holds an invisible character, such as a non-breaking or zero-width space left by a copy and paste, now counts as a valid address and the test email goes to CheckView's inbox. CheckView's log notes it so the recipient can be retyped, since WordPress's own mailer rejects such an address.
 * Email tests: An email sent during a test with a blank To but a valid Cc or Bcc is now sent to CheckView's inbox only.
 * Email tests: The log line for an invalid recipient now describes it (its length and whether it holds an @, non-ASCII or control characters) without showing the address.
