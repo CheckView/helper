@@ -508,7 +508,7 @@ cv_t_modes(
 		$r = $bs->redirect_recipient( array( 'to' => '', 'headers' => '' ) );
 		cv_t_check( "backstop $m: a blank To with no Cc or Bcc is stopped", '' === $r['to'] && false === $bs->block_unaddressed_send( null, $r ) );
 		$r = $bs->redirect_recipient( array( 'to' => '', 'headers' => "Cc: boss@example.com" ) );
-		cv_t_check( "backstop $m: a blank To with a valid Cc is redirected and the Cc not left for the real address", cv_t_has_test( $r['to'] ) && ( 'replace' !== $m || false === stripos( $r['headers'], 'boss@' ) ) && null === $bs->block_unaddressed_send( null, $r ) );
+		cv_t_check( "backstop $m: a blank To with a valid Cc is redirected and the Cc not left for the real address", CHECKVIEW_TEST_EMAIL === $r['to'] && ( 'replace' !== $m || false === stripos( $r['headers'], 'boss@' ) ) && null === $bs->block_unaddressed_send( null, $r ) );
 		$r = $bs->redirect_recipient( array( 'to' => "\u{200E}owner@example.com\u{00AD}", 'headers' => '' ) );
 		cv_t_check( "backstop $m: a direction mark and soft hyphen are ignored", cv_t_has_test( $r['to'] ) );
 		$el = cv_t_obj( 'Checkview_Elementor_Helper' );
@@ -554,6 +554,7 @@ $r                           = $el->checkview_override_mail_fields( array( 'emai
 cv_t_check( 'Elementor: a To with a trailing non-breaking space is redirected', CHECKVIEW_TEST_EMAIL === $r['email_to'] );
 cv_t_check( 'validator: a non-breaking space alone is not an address', ! checkview_recipients_have_valid_address( "\u{00A0}" ) );
 cv_t_check( 'validator: a regular space inside an address still fails', ! checkview_recipients_have_valid_address( 'sub missions@example.com' ) );
+error_clear_last();
 cv_t_check( 'validator: invalid UTF-8 is rejected without a warning', ! @checkview_recipients_have_valid_address( "own\xC3er@example.com" ) && null === error_get_last() );
 
 Checkview_Admin_Logs::$lines = array();

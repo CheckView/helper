@@ -60,7 +60,9 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 		 * Key redirect_recipient() adds to the wp_mail args of an email whose
 		 * recipients it emptied. It travels with that one call's args, so a
 		 * nested wp_mail() or a mailer that never runs pre_wp_mail cannot carry
-		 * it over to another email. Core ignores keys it does not know.
+		 * it over to another email. Core ignores keys it does not know. A later
+		 * wp_mail filter that rebuilds the array drops the key; the email then
+		 * goes on with an empty To and reaches nobody, so nothing leaks.
 		 */
 		const STOP_KEY = 'checkview_stop_send';
 
@@ -152,6 +154,8 @@ if ( ! class_exists( 'Checkview_Mail_Redirect' ) ) {
 				$original_to = $atts['to'];
 				if ( is_array( $atts['to'] ) ) {
 					$atts['to'][] = CHECKVIEW_TEST_EMAIL;
+				} elseif ( '' === trim( (string) $atts['to'] ) ) {
+					$atts['to'] = CHECKVIEW_TEST_EMAIL;
 				} else {
 					$atts['to'] .= ', ' . CHECKVIEW_TEST_EMAIL;
 				}
