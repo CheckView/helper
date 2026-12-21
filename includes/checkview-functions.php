@@ -2594,7 +2594,10 @@ if ( ! function_exists( 'checkview_recipients_have_valid_address' ) ) {
 	 *   mailers (WP Mail SMTP and others) that replace core's PHPMailer and
 	 *   may keep that validator instead of is_email(). The check is inlined:
 	 *   referencing the PHPMailer class here would autoload it before core's
-	 *   require_once and can fatal a site that bundles another copy.
+	 *   require_once and can fatal a site that bundles another copy;
+	 * - invisible characters (non-breaking and zero-width spaces) are ignored,
+	 *   because a mailer that sends through its own API without is_email()
+	 *   (Elastic Email Sender) delivers such an address.
 	 *
 	 * @param mixed ...$lists Recipient lists: arrays of addresses or comma-separated strings.
 	 * @return bool True when at least one address is valid.
@@ -2636,10 +2639,30 @@ if ( ! function_exists( 'checkview_address_is_sendable' ) ) {
 	/**
 	 * Whether a single bare address would be accepted by the mailer.
 	 *
+	 * Invisible characters (non-breaking and zero-width spaces, soft hyphens,
+	 * direction marks) are ignored.
+	 * WordPress's own mailer rejects an address that holds one, but a mailer
+	 * that sends through its own API (Elastic Email Sender) passes the address
+	 * on without is_email() and the API delivers it. Counting it as valid only
+	 * keeps the redirect, so the test email cannot reach the real address. The
+	 * first time this changes an address that then passes, it is logged once
+	 * per request, without the address.
+	 *
 	 * @param string $address Address without a display name.
 	 * @return bool
 	 */
 	function checkview_address_is_sendable( $address ) {
+		static $logged_invisible = false;
+		$visible                 = preg_replace( '/[\x{00A0}\x{00AD}\x{1680}\x{180E}\x{2000}-\x{200F}\x{2028}-\x{202F}\x{205F}\x{2060}\x{3000}\x{FEFF}]/u', '', $address );
+		if ( is_string( $visible ) && $visible !== $address ) {
+			$sendable = '' !== $visible && checkview_address_is_sendable( $visible );
+			if ( $sendable && ! $logged_invisible && class_exists( 'Checkview_Admin_Logs' ) ) {
+				$logged_invisible = true;
+				$test_id          = function_exists( 'checkview_get_test_id' ) ? checkview_get_test_id() : '';
+				Checkview_Admin_Logs::add( 'ip-logs', 'CheckView test ' . ( $test_id ? $test_id : '(unknown)' ) . ': a recipient contains invisible characters (such as a non-breaking or zero-width space). CheckView ignored them when checking the address. WordPress\'s own mailer rejects such an address, so retype the recipient on this form.' );
+			}
+			return $sendable;
+		}
 		$at = strrpos( $address, '@' );
 		// PHPMailer punycodes an internationalised domain before validating it.
 		// Its conversion is stricter (charset check, STD3 rules), so this can
@@ -2730,9 +2753,23 @@ if ( ! function_exists( 'checkview_log_no_recipients' ) ) {
 		} else {
 			$count = is_array( $to ) ? count( $to ) : count( explode( ',', (string) ( is_scalar( $to ) ? $to : '' ) ) );
 			$what  = 'the To field holds ' . $count . ' ' . ( 1 === $count ? 'entry' : 'entries' ) . ' but none is a valid email address';
+			// Describe the value without logging it, so support can tell a
+			// placeholder from a mistyped or corrupted address.
+			$flat  = is_array( $to ) ? implode( ',', array_filter( $to, 'is_scalar' ) ) : ( is_scalar( $to ) ? (string) $to : '' );
+			$shape = array( ( function_exists( 'mb_strlen' ) ? mb_strlen( $flat, 'UTF-8' ) : strlen( $flat ) ) . ' characters' );
+			if ( false === strpos( $flat, '@' ) ) {
+				$shape[] = 'no @';
+			}
+			if ( preg_match( '/[^\x00-\x7F]/', $flat ) ) {
+				$shape[] = 'non-ASCII characters';
+			}
+			if ( preg_match( '/[\x00-\x1F\x7F]/', $flat ) ) {
+				$shape[] = 'control characters';
+			}
+			$what .= ' (' . implode( ', ', $shape ) . ')';
 		}
 		$test_id = function_exists( 'checkview_get_test_id' ) ? checkview_get_test_id() : '';
-		Checkview_Admin_Logs::add( 'ip-logs', 'CheckView test ' . ( $test_id ? $test_id : '(unknown)' ) . ', ' . $source . ': ' . $what . ' and there is no valid Cc or Bcc, so the email was left unaddressed; a real submission would send it to nobody. Check the recipient setting on this form.' );
+		Checkview_Admin_Logs::add( 'ip-logs', 'CheckView test ' . ( $test_id ? $test_id : '(unknown)' ) . ', ' . $source . ': ' . $what . ' and there is no valid Cc or Bcc, so the email was left unaddressed; WordPress\'s own mailer would send it to nobody. Check the recipient setting on this form.' );
 	}
 }
 
