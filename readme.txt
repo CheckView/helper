@@ -7,7 +7,7 @@ Tested up to: 7.2
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.6.11
+Stable tag: 2.6.12
 
 [CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
 
@@ -211,7 +211,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Email tests: When a notification's recipient is blank or not a valid email address, CheckView now stops that email during a test so it cannot reach anyone. Until now an invalid address was left as it was and a mailer that sends through its own service without checking the address (such as Elastic Email Sender) could deliver the test email to the site's real recipient. WPForms is covered too, including notifications WPForms Pro sends later in the background.
 * Email tests: With a blank or invalid recipient the test still fails and no email is sent.
 * Email tests: A recipient that holds an invisible character, such as a non-breaking or zero-width space left by a copy and paste, now counts as a valid address and the test email goes to CheckView's inbox. CheckView's log notes it so the recipient can be retyped, since WordPress's own mailer rejects such an address.
-* Email tests: An email sent during a test with a blank To but a valid Cc or Bcc is now sent to CheckView's inbox only.
+* Email tests: An email sent during a test with a blank To but a valid Cc or Bcc is now redirected to CheckView's inbox like any other test email.
 * Email tests: The log line for an invalid recipient now describes it (its length and whether it holds an @, non-ASCII or control characters) without showing the address.
 
 = 2.6.11 =
@@ -772,6 +772,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.12 =
+A test email whose recipient is blank or not a valid address is now stopped during a test. Mailers that send through their own service, such as Elastic Email Sender, could deliver it to the site's real recipient.
 
 = 2.6.11 =
 Gravity Forms, Fluent Forms and Ninja Forms: test entries are now deleted even on sites where WP-Cron does not run.
