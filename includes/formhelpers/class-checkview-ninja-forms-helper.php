@@ -26,6 +26,22 @@ if ( ! class_exists( 'Checkview_Ninja_Forms_Helper' ) ) {
 	 */
 	class Checkview_Ninja_Forms_Helper {
 		/**
+		 * Captcha field types built into Ninja Forms. During a test their
+		 * widget is not rendered; their server check is already skipped (see
+		 * ninja_forms_validate_fields below).
+		 *
+		 * @since 2.6.13
+		 */
+		const CAPTCHA_FIELD_TYPES = array( 'turnstile', 'hcaptcha' );
+
+		/**
+		 * Ninja Forms' own script handles for those fields.
+		 *
+		 * @since 2.6.13
+		 */
+		const CAPTCHA_SCRIPT_HANDLES = array( 'nf-cloudflare-turnstile', 'nf-hcaptcha' );
+
+		/**
 		 * Loader.
 		 *
 		 * @since 1.0.0
@@ -58,13 +74,28 @@ if ( ! class_exists( 'Checkview_Ninja_Forms_Helper' ) ) {
 				-10
 			);
 
-			add_filter(
-				'ninja_forms_form_fields',
+			// The field stays in the form; with no site key Ninja Forms' front
+			// end does not render the widget.
+			foreach ( self::CAPTCHA_FIELD_TYPES as $type ) {
+				add_filter(
+					'ninja_forms_localize_field_settings_' . $type,
+					array(
+						$this,
+						'checkview_blank_captcha_site_key',
+					),
+					20
+				);
+			}
+
+			// Ninja Forms enqueues these while it renders the form, after
+			// wp_enqueue_scripts, so they are dequeued before the footer prints.
+			add_action(
+				'wp_print_footer_scripts',
 				array(
 					$this,
-					'checkview_maybe_remove_v2_field',
+					'checkview_dequeue_captcha_scripts',
 				),
-				20
+				1
 			);
 
 			add_filter(
@@ -264,7 +295,7 @@ if ( ! class_exists( 'Checkview_Ninja_Forms_Helper' ) ) {
 				if ( empty( $fields_source ) ) {
 					Checkview_Admin_Logs::add( 'ip-logs', 'WARNING: form_data[fields] is missing or not an array.' );
 				} else {
-					$skip_types = array( 'submit', 'html', 'hr', 'divider', 'note', 'confirm', 'save', 'recaptcha', 'spam', 'hcaptcha-for-ninja-forms' );
+					$skip_types = array( 'submit', 'html', 'hr', 'divider', 'note', 'confirm', 'save', 'recaptcha', 'spam', 'hcaptcha-for-ninja-forms', 'turnstile', 'hcaptcha' );
 
 					foreach ( $fields_source as $field_id => $field ) {
 						if ( ! is_array( $field ) ) {
@@ -340,20 +371,31 @@ if ( ! class_exists( 'Checkview_Ninja_Forms_Helper' ) ) {
 		}
 
 		/**
-		 * Removes ReCAPTCHA fields from the test form.
+		 * Blanks the site key of Ninja Forms' built-in Turnstile or hCaptcha
+		 * field, so its widget is not rendered in the test browser.
 		 *
-		 * @param array $fields Fields of the form.
+		 * @since 2.6.13
 		 *
-		 * @return array
+		 * @param mixed $settings Localized settings of the field.
+		 *
+		 * @return mixed
 		 */
-		public function checkview_maybe_remove_v2_field( $fields ) {
-			foreach ( $fields as $key => $field ) {
-				if ( 'recaptcha' === $field->get_setting( 'type' ) || 'hcaptcha-for-ninja-forms' === $field->get_setting( 'type' ) || 'akismet' === $field->get_setting( 'type' ) ) {
-					// Remove v2 reCAPTCHA, hcaptcha fields if still configured.
-					unset( $fields[ $key ] );
-				}
+		public function checkview_blank_captcha_site_key( $settings ) {
+			if ( is_array( $settings ) ) {
+				$settings['site_key'] = '';
 			}
-			return $fields;
+			return $settings;
+		}
+
+		/**
+		 * Dequeues the scripts of Ninja Forms' built-in Turnstile and hCaptcha.
+		 *
+		 * @since 2.6.13
+		 */
+		public function checkview_dequeue_captcha_scripts() {
+			foreach ( self::CAPTCHA_SCRIPT_HANDLES as $handle ) {
+				wp_dequeue_script( $handle );
+			}
 		}
 
 		/**
