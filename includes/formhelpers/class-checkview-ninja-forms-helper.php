@@ -74,9 +74,8 @@ if ( ! class_exists( 'Checkview_Ninja_Forms_Helper' ) ) {
 				-10
 			);
 
-			// The field stays in the form (add-ons such as Conditional Logic
-			// read the field list); with no site key Ninja Forms' front end
-			// does not render the widget.
+			// The field stays in the form; with no site key Ninja Forms' front
+			// end does not render the widget.
 			foreach ( self::CAPTCHA_FIELD_TYPES as $type ) {
 				add_filter(
 					'ninja_forms_localize_field_settings_' . $type,

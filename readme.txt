@@ -208,7 +208,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 == Changelog ==
 
 = 2.6.13 =
-* Forms: During a test, the widgets of Ninja Forms' built-in Cloudflare Turnstile and hCaptcha no longer load. Tests of these forms already passed, but the widget still ran in the test browser and kept retrying its check. Visitors see the captcha as before.
+* Forms: During a test, the widgets of Ninja Forms' built-in Cloudflare Turnstile and hCaptcha no longer load. Tests of these forms already passed, but the widget still ran in the test browser. Visitors see the captcha as before.
 
 = 2.6.12 =
 * Email tests: When a notification's recipient is blank or not a valid email address, CheckView now stops that email during a test so it cannot reach anyone. Until now an invalid address was left as it was and a mailer that sends through its own service without checking the address (such as Elastic Email Sender) could deliver the test email to the site's real recipient. WPForms is covered too, including notifications WPForms Pro sends later in the background.
