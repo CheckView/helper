@@ -1,19 +1,21 @@
 <?php
 /**
- * Tests that the Ninja Forms helper leaves Ninja Forms' built-in Turnstile
- * and hCaptcha out of the form during a test.
+ * Tests that the Ninja Forms helper keeps Ninja Forms' built-in Turnstile and
+ * hCaptcha widgets from rendering during a test.
  *
- * Ninja Forms (3.16) prints the fields the browser gets from the
- * `ninja_forms_display_fields` filter with wp_json_encode(), then enqueues
- * `nf-cloudflare-turnstile` / `nf-hcaptcha` for a form that has one of those
- * fields. This checks that:
- *  - the helper hooks that filter (not `ninja_forms_form_fields`, which Ninja
- *    Forms core never applies) and a footer dequeue that runs before the
- *    footer scripts print;
- *  - only `turnstile` and `hcaptcha` fields are dropped, and the list stays a
- *    JSON array (sequential keys);
- *  - anything that is not a list of field arrays is passed through untouched;
- *  - the dequeue removes exactly Ninja Forms' two handles.
+ * Ninja Forms (3.16) fills each field's `site_key` on
+ * `ninja_forms_localize_field_settings_{type}` at priority 10, and its front
+ * end renders the widget only when that key is set. It enqueues
+ * `nf-cloudflare-turnstile` / `nf-hcaptcha` while it renders a form that has
+ * one of those fields. This checks that:
+ *  - the helper blanks `site_key` on both types' filters after Ninja Forms
+ *    (the field itself stays in the form, so add-ons that read the field
+ *    list are unaffected);
+ *  - the helper no longer hooks `ninja_forms_form_fields`, which Ninja Forms
+ *    core never applies;
+ *  - a footer dequeue runs before the footer scripts print and removes
+ *    exactly Ninja Forms' two handles;
+ *  - anything that is not a settings array is passed through untouched.
  *
  * Self-contained: WordPress is stubbed below, so this runs with plain PHP
  * (8.0+) from the plugin root:
@@ -89,31 +91,29 @@ function cv_t_hooked( $hook ) {
 
 $helper = $GLOBALS['checkview_ninjaforms_helper'];
 
-cv_t_check( 'the field filter is on ninja_forms_display_fields', array( array( 'checkview_remove_captcha_fields', 20 ) ) === cv_t_hooked( 'ninja_forms_display_fields' ) );
+foreach ( array( 'turnstile', 'hcaptcha' ) as $cv_t_type ) {
+	cv_t_check( "the $cv_t_type site key is blanked after Ninja Forms fills it (priority 20)", array( array( 'checkview_blank_captcha_site_key', 20 ) ) === cv_t_hooked( 'ninja_forms_localize_field_settings_' . $cv_t_type ) );
+}
+cv_t_check( 'reCAPTCHA settings are not touched', array() === cv_t_hooked( 'ninja_forms_localize_field_settings_recaptcha' ) );
 cv_t_check( 'nothing is hooked on ninja_forms_form_fields any more', array() === cv_t_hooked( 'ninja_forms_form_fields' ) );
+cv_t_check( 'no field is removed from ninja_forms_display_fields', array() === cv_t_hooked( 'ninja_forms_display_fields' ) );
 cv_t_check( 'the dequeue runs on wp_print_footer_scripts before priority 10', array( array( 'checkview_dequeue_captcha_scripts', 1 ) ) === cv_t_hooked( 'wp_print_footer_scripts' ) );
 
-/* ---- Field removal -------------------------------------------------------- */
+/* ---- Site key ------------------------------------------------------------- */
 
-$fields = array(
-	array( 'id' => 1, 'type' => 'email' ),
-	array( 'id' => 2, 'type' => 'turnstile' ),
-	array( 'id' => 3, 'type' => 'recaptcha' ),
-	array( 'id' => 4, 'type' => 'hcaptcha' ),
-	array( 'id' => 5 ),
-	array( 'id' => 6, 'type' => 'submit' ),
+$settings = array(
+	'id'       => 21,
+	'type'     => 'turnstile',
+	'site_key' => '0x4AAAAAAAexample',
+	'theme'    => 'auto',
+	'size'     => 'normal',
 );
-$out = $helper->checkview_remove_captcha_fields( $fields );
+$out = $helper->checkview_blank_captcha_site_key( $settings );
 
-cv_t_check( 'turnstile and hcaptcha are dropped, the rest kept in order', array( 1, 3, 5, 6 ) === array_column( $out, 'id' ) );
-cv_t_check( 'the result is still a list', array_keys( $out ) === range( 0, count( $out ) - 1 ) );
-cv_t_check( 'the result encodes as a JSON array', '[' === substr( json_encode( $out ), 0, 1 ) );
-cv_t_check( 'a form with no captcha is returned unchanged', array_slice( $fields, 0, 1 ) === $helper->checkview_remove_captcha_fields( array_slice( $fields, 0, 1 ) ) );
-cv_t_check( 'an empty list stays empty', array() === $helper->checkview_remove_captcha_fields( array() ) );
-cv_t_check( 'a form with only a captcha encodes as an empty JSON array', '[]' === json_encode( $helper->checkview_remove_captcha_fields( array( array( 'type' => 'turnstile' ) ) ) ) );
-cv_t_check( 'a type in another case is not matched', 1 === count( $helper->checkview_remove_captcha_fields( array( array( 'type' => 'Turnstile' ) ) ) ) );
-cv_t_check( 'a non-array value is passed through', 'x' === $helper->checkview_remove_captcha_fields( 'x' ) && null === $helper->checkview_remove_captcha_fields( null ) );
-cv_t_check( 'a non-array entry is kept', array( 'raw' ) === $helper->checkview_remove_captcha_fields( array( 'raw' ) ) );
+cv_t_check( 'the site key is blanked', '' === $out['site_key'] );
+cv_t_check( 'every other setting is kept', array_diff_key( $settings, array( 'site_key' => 1 ) ) === array_diff_key( $out, array( 'site_key' => 1 ) ) );
+cv_t_check( 'settings with no site key get an empty one', array( 'type' => 'hcaptcha', 'site_key' => '' ) === $helper->checkview_blank_captcha_site_key( array( 'type' => 'hcaptcha' ) ) );
+cv_t_check( 'a non-array value is passed through', 'x' === $helper->checkview_blank_captcha_site_key( 'x' ) && null === $helper->checkview_blank_captcha_site_key( null ) );
 
 /* ---- Script dequeue ------------------------------------------------------- */
 
