@@ -7,7 +7,7 @@ Tested up to: 7.2
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
-Stable tag: 2.6.12
+Stable tag: 2.6.13
 
 [CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
 
@@ -206,6 +206,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 3. CheckView general settings.
 
 == Changelog ==
+
+= 2.6.13 =
+* Ninja Forms: During a test, the widgets of the built-in Cloudflare Turnstile and hCaptcha no longer load. Tests of these forms already passed, but the widget still ran in the test browser. Visitors see the captcha as before.
 
 = 2.6.12 =
 * Email tests: When a notification's recipient is blank or not a valid email address, CheckView now stops that email during a test so it cannot reach anyone. Until now an invalid address was left as it was and a mailer that sends through its own service without checking the address (such as Elastic Email Sender) could deliver the test email to the site's real recipient. WPForms is covered too, including notifications WPForms Pro sends later in the background.
@@ -772,6 +775,9 @@ Support and test configuration are handled through the CheckView platform. Pleas
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.6.13 =
+Ninja Forms: the built-in Cloudflare Turnstile and hCaptcha widgets no longer load in the test browser. Visitors see the captcha as before.
 
 = 2.6.12 =
 A test email whose recipient is blank or not a valid address is now stopped during a test. Mailers that send through their own service, such as Elastic Email Sender, could deliver it to the site's real recipient.
