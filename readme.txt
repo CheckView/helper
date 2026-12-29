@@ -37,6 +37,8 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
    * Validate form submissions from start to finish, including email notifications
    * Test WooCommerce checkout flows alongside forms for the most complete coverage
    * Verify full form submissions, including email notifications and stored entries
+   * See whether your form emails pass SPF and DKIM, the checks Gmail, Outlook and Yahoo use
+   * Run tests as a desktop browser or an emulated mobile device
    * Confirm WooCommerce order creation when testing checkout flows
    * Test real WooCommerce products or automated test products
    * Detect silent failures that uptime monitoring alone cannot catch
@@ -44,8 +46,10 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
 = Scheduled Monitoring & Alerts =
 
    * Schedule tests to run automatically
-   * Receive alerts right away when a test fails
+   * Get alerts by email, Slack or webhook when a test fails
+   * Retry failed scheduled tests automatically to tell a real problem from a brief hiccup
    * View detailed failure logs and video recordings showing exactly where the test broke
+   * Get an AI summary of why a test failed, with suggested next steps
 
 = No-Code, One-Click Setup =
 
@@ -59,6 +63,14 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
    * Customize test steps to match your theme, plugins, and site structure
    * Adjust URLs, selectors, and checkout behavior using the built-in test flow editor
    * Designed to adapt to real-world WordPress customization
+   * Build or rebuild a custom test flow with AI (beta)
+   * Keep login test passwords encrypted instead of in plain text
+
+= AI Assistants and REST API =
+
+   * Connect CheckView to Claude, ChatGPT, Cursor and other AI assistants through the CheckView MCP server
+   * Ask your assistant to run tests, read results and create form and checkout tests
+   * Automate CheckView with the REST API for websites, test flows and results
 
 == Who CheckView Is For ==
 
@@ -78,12 +90,15 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
    * Monitor multiple sites from a single dashboard
    * Track site health and test results across client websites
    * Complement existing uptime monitoring with functional testing
+   * White label mode hides the plugin or renames it in WordPress admin so clients see your branding
 
 == Privacy & Data Protection ==
 
    * Test data is automatically purged from your website after each run
    * No personal customer data is stored
    * Designed to protect the integrity of form submissions and WooCommerce orders
+   * Keep test submissions and orders out of your CRM, mailing lists, webhooks and other integrations with the Disable Form Integrations During Tests setting
+   * Common analytics, ad and session replay trackers such as GA4 and the Meta Pixel are blocked during tests so test runs stay out of your reports
    * All requests are authenticated, and the plugin only responds to authorized CheckView test traffic
 
 == Account and Pricing ==
@@ -97,6 +112,14 @@ When connected, CheckView may access the following non-sensitive data strictly f
   * WordPress site metadata (core version, active theme, installed plugins)
   * Form and WooCommerce metadata needed to generate and validate tests (no personal customer data)
   * Product names and images used for checkout test selection
+  * CheckView's own logs for test requests, including any PHP error during a test (with credentials hidden) and the hosts your server contacts while it handles a test
+
+== External Services ==
+
+This plugin connects to the following services.
+
+  * CheckView (app.checkview.io and verify.checkview.io). The plugin downloads CheckView's public key which it uses to confirm that a request really comes from CheckView. It also downloads the list of IP addresses CheckView tests from. That list lets test traffic get past your security and anti-spam plugins. These downloads send no site or visitor data. Once the site is connected, the CheckView platform calls the plugin's REST API to read the data listed above and to run tests. [Terms of Service](https://checkview.io/terms-of-service/), [Privacy Policy](https://checkview.io/privacy-policy/).
+  * CleanTalk (api.cleantalk.org), only when the CleanTalk plugin is active and has a valid key. During a CheckView test the plugin reads your CleanTalk allow list and adds CheckView's test IP address and email domains to it. It uses your site's own CleanTalk account to do so. [License Agreement and Privacy Policy](https://cleantalk.org/publicoffer).
 
 == What CheckView Does Not Do ==
 
@@ -156,7 +179,7 @@ Form data and test orders are automatically handled and cleaned up after each te
 
 = Does CheckView work with CAPTCHA and anti-spam plugins? =
 
-Yes. CheckView includes compatibility handling for common CAPTCHA and anti-spam solutions, including honeypots, Google reCAPTCHA, hCaptcha, Cloudflare Turnstile, WP Armour, Akismet, OOPSpam, CleanTalk and popular security plugins such as Solid Security and WordFence.
+Yes. CheckView includes compatibility handling for common CAPTCHA and anti-spam solutions, including honeypots, Google reCAPTCHA, hCaptcha, Cloudflare Turnstile, WP Armour, Akismet, OOPSpam, CleanTalk and popular security plugins such as Solid Security, Defender and Wordfence.
 
 These protections are safely bypassed during automated tests while remaining active for real visitors.
 
@@ -172,7 +195,7 @@ Yes. CheckView is built for agencies and site owners managing multiple WordPress
 
 = What happens when a test fails? =
 
-When a test fails, CheckView records the failure, captures logs and a video replay, and sends an alert so you can see exactly where and why the issue occurred.
+When a test fails, CheckView records the failure, captures logs and a video replay, and sends an alert by email, Slack or webhook so you can see exactly where and why the issue occurred. An AI summary can explain what likely went wrong.
 
 = Does this slow down my site? =
 
@@ -184,7 +207,7 @@ Yes. Tests can be scheduled to run automatically, and you can pause or adjust te
 
 = Is this suitable for staging or production sites? =
 
-Yes. CheckView can be used on both staging and production environments. Many users run tests in production to ensure real-world functionality, while others use staging for pre-release validation.
+Yes. CheckView can be used on both staging and production environments. Many users run tests in production to ensure real-world functionality, while others use staging for pre-release validation. Staging sites behind a username and password prompt can be tested too. Save the login in the site's settings. CheckView stores it encrypted and sends it only to that site.
 
 = Does CheckView work with custom themes? =
 
