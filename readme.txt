@@ -9,7 +9,7 @@ License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 Stable tag: 2.6.13
 
-[CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales everyday.
+[CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows to catch failures early before they cost you leads or sales every day.
 
 == Description ==
 
@@ -199,11 +199,11 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 == Screenshots ==
 
-1. CheckView test flow.
+1. Create a test flow: pick a form or WooCommerce product and choose how often CheckView tests it.
 
-2. CheckView test flow results.
+2. A test flow's run history, with a pass or fail for every scheduled run, the latest result and a video of the test.
 
-3. CheckView general settings.
+3. The plugin's general settings in WordPress admin.
 
 == Changelog ==
 
