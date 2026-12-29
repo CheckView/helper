@@ -203,7 +203,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 2. A test flow's run history, with a pass or fail for every run, the latest result and a video of the test.
 
-3. The plugin's settings in WordPress admin, where you can rename its admin menu, choose whether its data is deleted on uninstall and refresh the CheckView cache.
+3. The plugin's general settings in WordPress admin, where you can rename its admin menu, choose whether its data is deleted on uninstall and refresh the CheckView cache.
 
 == Changelog ==
 
