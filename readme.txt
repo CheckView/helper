@@ -9,7 +9,7 @@ License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 Stable tag: 2.6.13
 
-[CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows every day to catch failures before they cost you leads or sales.
+[CheckView](https://checkview.io/) automates WordPress form and WooCommerce testing, monitoring key flows on a schedule to catch failures before they cost you leads or sales.
 
 == Description ==
 
@@ -25,7 +25,7 @@ https://www.youtube.com/watch?v=b2uAcpdsjpM
 
 CheckView works well with popular WordPress form and eCommerce plugins including Contact Form 7, WPForms, Gravity Forms, Fluent Forms, Ninja Forms, Formidable Forms, Forminator, WS Form, Elementor Pro Forms (classic), and WooCommerce.
 
-== Important == 
+== Important ==
 
 This plugin requires an active [CheckView](https://checkview.io/) account.  The plugin can be installed and activated without an account, but automated testing features are only available once the site is connected to the CheckView platform.
 
@@ -39,17 +39,18 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
    * Verify full form submissions, including email notifications and stored entries
    * See whether your form emails pass SPF and DKIM, the checks Gmail, Outlook and Yahoo use
    * Run tests as a desktop browser or an emulated mobile device
+   * Test forms in popups and modals, multi-page forms and file upload fields
    * Confirm WooCommerce order creation when testing checkout flows
    * Test real WooCommerce products or automated test products
    * Detect silent failures that uptime monitoring alone cannot catch
 
 = Scheduled Monitoring & Alerts =
 
-   * Schedule tests to run automatically
+   * Schedule tests to run daily, weekly or monthly
    * Get alerts by email, Slack or webhook when a test fails
-   * Retry failed scheduled tests automatically to tell a real problem from a brief hiccup
+   * Turn on Auto-Retry so a failed scheduled test runs again to tell a real problem from a brief hiccup
    * View detailed failure logs and video recordings showing exactly where the test broke
-   * Get an AI summary of why a test failed, with suggested next steps
+   * Get an AI summary of why a test failed and what to try next
 
 = No-Code, One-Click Setup =
 
@@ -68,7 +69,7 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
 
 = AI Assistants and REST API =
 
-   * Connect CheckView to Claude, ChatGPT, Cursor and other AI assistants through the CheckView MCP server
+   * Connect CheckView to Claude, Claude Code, Cursor and other AI assistants through the CheckView MCP server
    * Ask your assistant to run tests, read results and create form and checkout tests
    * Automate CheckView with the REST API for websites, test flows and results
 
@@ -90,15 +91,15 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
    * Monitor multiple sites from a single dashboard
    * Track site health and test results across client websites
    * Complement existing uptime monitoring with functional testing
-   * White label mode hides the plugin or renames it in WordPress admin so clients see your branding
+   * White label mode hides the plugin or renames it in WordPress admin so clients do not see the CheckView name
 
 == Privacy & Data Protection ==
 
    * Test data is automatically purged from your website after each run
    * No personal customer data is stored
    * Designed to protect the integrity of form submissions and WooCommerce orders
-   * Keep test submissions and orders out of your CRM, mailing lists, webhooks and other integrations with the Disable Form Integrations During Tests setting
-   * Common analytics, ad and session replay trackers such as GA4 and the Meta Pixel are blocked during tests so test runs stay out of your reports
+   * Help keep test submissions and orders out of your CRM, mailing lists, webhooks and other integrations. Turn on the Disable Form Integrations During Tests setting (Disable Actions in the changelog below).
+   * Common analytics, ad and session replay trackers such as GA4 and the Meta Pixel are blocked during tests so most test traffic stays out of your reports. You can add or remove blocked scripts.
    * All requests are authenticated, and the plugin only responds to authorized CheckView test traffic
 
 == Account and Pricing ==
@@ -112,14 +113,15 @@ When connected, CheckView may access the following non-sensitive data strictly f
   * WordPress site metadata (core version, active theme, installed plugins)
   * Form and WooCommerce metadata needed to generate and validate tests (no personal customer data)
   * Product names and images used for checkout test selection
-  * CheckView's own logs for test requests, including any PHP error during a test (with credentials hidden) and the hosts your server contacts while it handles a test
+  * CheckView's own logs for test requests. They include the host names your server contacts while it handles a test. They also include any PHP fatal error during a test, with credentials hidden.
+  * The notification emails a test submission or test order sends. See External Services below.
 
 == External Services ==
 
 This plugin connects to the following services.
 
-  * CheckView (app.checkview.io and verify.checkview.io). The plugin downloads CheckView's public key which it uses to confirm that a request really comes from CheckView. It also downloads the list of IP addresses CheckView tests from. That list lets test traffic get past your security and anti-spam plugins. These downloads send no site or visitor data. Once the site is connected, the CheckView platform calls the plugin's REST API to read the data listed above and to run tests. [Terms of Service](https://checkview.io/terms-of-service/), [Privacy Policy](https://checkview.io/privacy-policy/).
-  * CleanTalk (api.cleantalk.org), only when the CleanTalk plugin is active and has a valid key. During a CheckView test the plugin reads your CleanTalk allow list and adds CheckView's test IP address and email domains to it. It uses your site's own CleanTalk account to do so. [License Agreement and Privacy Policy](https://cleantalk.org/publicoffer).
+  * CheckView (app.checkview.io and verify.checkview.io). The plugin downloads CheckView's public key which it uses to confirm that a request really comes from CheckView. It also downloads the list of IP addresses CheckView tests from. That list lets test traffic get past your security and anti-spam plugins. The key is downloaded when a request needs checking. The IP list is downloaded during tests and by an hourly background check when the cached copy is older than 12 hours. These downloads carry no form or visitor data. Like every WordPress HTTP request they identify the site by its URL and WordPress version. During a test the notification emails for the test submission or order are sent to CheckView's test inbox at test-mail.checkview.io so CheckView can confirm they were sent. Your real recipients get them only if Deliver Test Emails to Form Recipients is on. Once the site is connected, the CheckView platform calls the plugin's REST API to read the data listed above and to run tests. [Terms of Service](https://checkview.io/terms-of-service/), [Privacy Policy](https://checkview.io/privacy-policy/).
+  * CleanTalk (api.cleantalk.org). Used only when the CleanTalk plugin is active and has a valid key. During a CheckView test the plugin reads your CleanTalk Anti-Spam and SpamFireWall allow lists and adds CheckView's test IP address and email domains to them. The request carries your site's CleanTalk account token. [License Agreement and Privacy Policy](https://cleantalk.org/publicoffer).
 
 == What CheckView Does Not Do ==
 
@@ -179,7 +181,7 @@ Form data and test orders are automatically handled and cleaned up after each te
 
 = Does CheckView work with CAPTCHA and anti-spam plugins? =
 
-Yes. CheckView includes compatibility handling for common CAPTCHA and anti-spam solutions, including honeypots, Google reCAPTCHA, hCaptcha, Cloudflare Turnstile, WP Armour, Akismet, OOPSpam, CleanTalk and popular security plugins such as Solid Security, Defender and Wordfence.
+Yes. CheckView includes compatibility handling for common CAPTCHA and anti-spam solutions, including honeypots, Google reCAPTCHA, hCaptcha, Cloudflare Turnstile, WP Armour, Akismet, OOPSpam, CleanTalk and popular security plugins such as Solid Security, Defender, All In One Security and Wordfence.
 
 These protections are safely bypassed during automated tests while remaining active for real visitors.
 
@@ -226,7 +228,7 @@ Support and test configuration are handled through the CheckView platform. Pleas
 
 2. A test flow's run history, with a pass or fail for every run, the latest result and a video of the test.
 
-3. The plugin's general settings in WordPress admin, where you can rename its admin menu, choose whether its data is deleted on uninstall and refresh the CheckView cache.
+3. The plugin's general settings in WordPress admin, where you can choose whether its data is deleted on uninstall and refresh the CheckView cache.
 
 == Changelog ==
 
