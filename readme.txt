@@ -39,7 +39,7 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
    * Verify full form submissions, including email notifications and stored entries
    * See whether your form emails pass SPF and DKIM, the checks Gmail, Outlook and Yahoo use
    * Run tests as a desktop browser or an emulated mobile device
-   * Test forms in popups and modals, multi-page forms and file upload fields
+   * Test forms in popups and modals and forms with file upload fields
    * Confirm WooCommerce order creation when testing checkout flows
    * Test real WooCommerce products or automated test products
    * Detect silent failures that uptime monitoring alone cannot catch
@@ -48,7 +48,7 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
 
    * Schedule tests to run daily, weekly or monthly
    * Get alerts by email, Slack or webhook when a test fails
-   * Turn on Auto-Retry so a failed scheduled test runs again to tell a real problem from a brief hiccup
+   * Turn on Auto-Retry and a failed scheduled test runs again, which helps tell a real problem from a brief hiccup
    * View detailed failure logs and video recordings showing exactly where the test broke
    * Get an AI summary of why a test failed and what to try next
 
@@ -98,8 +98,8 @@ This plugin requires an active [CheckView](https://checkview.io/) account.  The 
    * Test data is automatically purged from your website after each run
    * No personal customer data is stored
    * Designed to protect the integrity of form submissions and WooCommerce orders
-   * Help keep test submissions and orders out of your CRM, mailing lists, webhooks and other integrations. Turn on the Disable Form Integrations During Tests setting (Disable Actions in the changelog below).
-   * Common analytics, ad and session replay trackers such as GA4 and the Meta Pixel are blocked during tests so most test traffic stays out of your reports. You can add or remove blocked scripts.
+   * Help keep test submissions and orders out of your CRM, mailing lists, webhooks and other integrations. Turn on the Disable Form Integrations During Tests setting (Disable Actions in the plugin changelog)
+   * Common analytics, ad and session replay trackers such as GA4 and the Meta Pixel are blocked during tests so most test traffic stays out of your reports. You can add or turn off blocked scripts under Excluded Scripts
    * All requests are authenticated, and the plugin only responds to authorized CheckView test traffic
 
 == Account and Pricing ==
@@ -113,15 +113,16 @@ When connected, CheckView may access the following non-sensitive data strictly f
   * WordPress site metadata (core version, active theme, installed plugins)
   * Form and WooCommerce metadata needed to generate and validate tests (no personal customer data)
   * Product names and images used for checkout test selection
-  * CheckView's own logs for test requests. They include the host names your server contacts while it handles a test. They also include any PHP fatal error during a test, with credentials hidden.
-  * The notification emails a test submission or test order sends. See External Services below.
+  * CheckView's own logs for test requests. They include the host names your server contacts while it handles a test. They also include any PHP fatal error during a test, with credentials hidden
+  * The notification emails a test submission or test order sends (see External Services below)
 
 == External Services ==
 
 This plugin connects to the following services.
 
-  * CheckView (app.checkview.io and verify.checkview.io). The plugin downloads CheckView's public key which it uses to confirm that a request really comes from CheckView. It also downloads the list of IP addresses CheckView tests from. That list lets test traffic get past your security and anti-spam plugins. The key is downloaded when a request needs checking. The IP list is downloaded during tests and by an hourly background check when the cached copy is older than 12 hours. These downloads carry no form or visitor data. Like every WordPress HTTP request they identify the site by its URL and WordPress version. During a test the notification emails for the test submission or order are sent to CheckView's test inbox at test-mail.checkview.io so CheckView can confirm they were sent. Your real recipients get them only if Deliver Test Emails to Form Recipients is on. Once the site is connected, the CheckView platform calls the plugin's REST API to read the data listed above and to run tests. [Terms of Service](https://checkview.io/terms-of-service/), [Privacy Policy](https://checkview.io/privacy-policy/).
-  * CleanTalk (api.cleantalk.org). Used only when the CleanTalk plugin is active and has a valid key. During a CheckView test the plugin reads your CleanTalk Anti-Spam and SpamFireWall allow lists and adds CheckView's test IP address and email domains to them. The request carries your site's CleanTalk account token. [License Agreement and Privacy Policy](https://cleantalk.org/publicoffer).
+  * CheckView (app.checkview.io and verify.checkview.io). The plugin downloads CheckView's public key which it uses to confirm that a request really comes from CheckView. It also downloads the list of IP addresses CheckView tests from. That list lets test traffic get past your security and anti-spam plugins. The key is downloaded when a request needs checking and no copy from the last 12 hours is cached. The IP list is downloaded during tests and by an hourly background check when the cached copy is older than 12 hours. These downloads carry no form or visitor data. Like every WordPress HTTP request they identify the site by its URL and WordPress version.
+  * Test emails. During a test the notification emails for the test submission or order are sent to CheckView's test inbox at test-mail.checkview.io so CheckView can confirm they were sent. Your real recipients get them only if Deliver Test Emails to Form Recipients is on. Once the site is connected, the CheckView platform calls the plugin's REST API to read the data listed above and to run tests. [Terms of Service](https://checkview.io/terms-of-service/), [Privacy Policy](https://checkview.io/privacy-policy/).
+  * CleanTalk (api.cleantalk.org). Used only when the CleanTalk plugin is active and has a valid key. During a CheckView test the plugin reads your CleanTalk Anti-Spam and SpamFireWall allow lists and adds CheckView's test IP address to both and its email domains to the Anti-Spam list. The request carries your site's CleanTalk account token. [License Agreement and Privacy Policy](https://cleantalk.org/publicoffer).
 
 == What CheckView Does Not Do ==
 
